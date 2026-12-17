@@ -6,6 +6,7 @@ let desktop;
 const send = (action, data = {}) => desktop.message(JSON.stringify({action, ...data}));
 const input = $("textarea");
 const glyphs = {
+  expand: "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6",
   sun: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0",
   moon: "M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z",
   settings: "M9.6 3.8 10.3 2h3.4l.7 1.8 2.2 1.3 2-.3 1.8 3-1.3 1.6v4.8l1.3 1.6-1.8 3-2-.3-2.2 1.3-.7 2.2h-3.4l-.7-2.2-2.2-1.3-2 .3-1.8-3 1.3-1.6V9.4L3.6 7.8l1.8-3 2 .3zM8.8 12a3.2 3.2 0 1 0 6.4 0 3.2 3.2 0 1 0-6.4 0",
@@ -24,6 +25,8 @@ const glyphs = {
   exit: "M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M10 12h11m-5-5 5 5-5 5",
   pause: "M7 5h3v14H7zM14 5h3v14h-3z",
   resume: "M6 4v16l13-8z",
+  volume: "M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14",
+  muted: "M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6",
   stop: "M6 6h12v12H6z", retry: "M4 4v6h6M4 10a8 8 0 1 1 1 7",
   done: "M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0m5 0 3 3 6-6",
   error: "M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0m10-4v5m0 3v.2",
@@ -166,7 +169,7 @@ window.addEventListener("blur", () => showMenu(false));
 $("#folder").onclick = $("#changeFolder").onclick = () => send("folder");
 $("#cookies").onclick = () => send("cookies");
 $("#forget").onclick = () => send("forget");
-$("#catalog").onclick = () => {$("#sites").showModal(); $("input").focus()};
+$("#catalog").onclick = () => {$("#sites").showModal(); $("#sites input").focus()};
 $("#clear").onclick = () => $("#confirm").showModal();
 $("#clearAll").onclick = () => {$("#confirm").close(); send("clear")};
 $("#leave").onclick = () => {$("#exitConfirm").close(); send("exit")};
@@ -190,7 +193,7 @@ document.ondrop = e => {
 };
 
 function searchSites() {
-  const query = $("input").value.trim().toLowerCase();
+  const query = $("#sites input").value.trim().toLowerCase();
   const matches = [];
   for (const [name, hosts] of Object.entries(sites)) {
     if (![name, ...hosts].some(h => h.toLowerCase().includes(query))) continue;
@@ -202,7 +205,7 @@ function searchSites() {
   $("#matches").replaceChildren(...(matches.length ? matches : [ui("p","",
     Object.keys(sites).length ? t("Совпадений нет. Прямые ссылки на медиафайлы тоже поддерживаются.") : t("Загружаем список…"))]));
 }
-$("input").oninput = searchSites;
+$("#sites input").oninput = searchSites;
 searchSites();
 
 const labels = {running:"Загружается",waiting:"В очереди",done:"Готово",existing:"Уже на диске",error:"Ошибка",partial:"Частично",stopped:"Остановлено"};
@@ -357,48 +360,278 @@ function render(next) {
   $("#empty p").hidden = filter !== "all";
 }
 const duplicates = $("#duplicates"), duplicateFolder = $("#duplicateFolder"), duplicateStart = $("#duplicateStart");
+const duplicateTrash = $("#duplicateTrash"), duplicateCancel = $("#duplicateCancel");
+let gallery;
 $("#findDuplicates").onclick = () => {
   duplicateView({folder:state.folder});
   duplicates.showModal();
 };
 duplicates.onclose = () => {
+  gallery?.dispose();
+  gallery = null;
+  duplicateTrash.onclick = null;
   $("#duplicateResults").onscroll = null;
   $("#duplicateResults").replaceChildren();
   send("duplicate_close");
 };
+duplicates.oncancel = event => {
+  if (duplicates.dataset.trashing === "true") {
+    event.preventDefault();
+    duplicateCancel.click();
+  }
+};
+duplicateCancel.onclick = () => {
+  if (duplicates.dataset.trashing === "true") {
+    duplicateCancel.disabled = true;
+    send("duplicate_stop");
+  } else duplicates.close();
+};
 duplicateFolder.onclick = () => send("duplicate_folder");
 duplicateStart.onclick = () => send("duplicate_scan");
 
-function duplicateView({folder, busy, index, total, groups, checked, failed, error}) {
+function fileDetails(file) {
+  const info = [file.width && file.width + "×" + file.height, bytes(file.size)];
+  if (file.duration) {
+    if (file.fps) info.push(file.fps + t(" кадр/с"));
+    if (file.bitrate >= 1000) info.push(Math.round(file.bitrate / 1000) + t(" кбит/с"));
+    info.push(t(file.audio ? "Со звуком" : "Без звука"));
+  }
+  return info.filter(Boolean).join(" · ");
+}
+
+function mediaTime(seconds) {
+  const parts = [Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2,"0"));
+  if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600));
+  return parts.join(":");
+}
+
+const viewer = $("#duplicateViewer"), surface = $("#videoSurface"), seek = $("#videoSeek");
+const play = $("#videoPlay"), mute = $("#videoMute");
+let video;
+function videoCommand(op, data = {}) {
+  if (video) send("duplicate_video", {...video, op, ...data});
+}
+function placeVideo(op = "place") {
+  if (!video || !viewer.open || surface.hidden) return;
+  const {left, top, width, height} = surface.getBoundingClientRect();
+  videoCommand(op, {rect:[left, top, width, height].map(Math.round)});
+}
+new ResizeObserver(() => placeVideo()).observe(viewer);
+window.addEventListener("resize", () => placeVideo());
+viewer.onscroll = () => placeVideo();
+function stopVideo() {
+  videoCommand("close");
+  video = null;
+  surface.hidden = $("#videoControls").hidden = $("#videoError").hidden = true;
+}
+function playerState({token, id, failed, playing, muted, position, duration}) {
+  if (!video || token !== video.token || id !== video.id) return;
+  if (failed) {
+    stopVideo();
+    $("#videoError").hidden = false;
+    return;
+  }
+  const label = t(playing ? "Пауза" : "Воспроизвести");
+  if (play.title !== label) {
+    play.replaceChildren(icon(playing ? "pause" : "resume"));
+    play.title = play.ariaLabel = surface.ariaLabel = label;
+  }
+  const sound = mute.disabled ? t("Без звука") : t(muted ? "Включить звук" : "Выключить звук");
+  if (mute.title !== sound) {
+    mute.replaceChildren(icon(muted || mute.disabled ? "muted" : "volume"));
+    mute.title = mute.ariaLabel = sound;
+  }
+  if (duration > 0) {
+    seek.max = duration;
+    $("#videoDuration").textContent = mediaTime(Math.round(duration / 1000));
+  }
+  if (!seek.matches(":active")) {
+    seek.value = position;
+    $("#videoTime").textContent = mediaTime(Math.floor(position / 1000));
+  }
+}
+surface.onclick = play.onclick = () => videoCommand("toggle");
+mute.onclick = () => videoCommand("mute");
+seek.oninput = () => { $("#videoTime").textContent = mediaTime(Math.floor(seek.value / 1000)) };
+seek.onchange = () => videoCommand("seek", {ms:Math.round(seek.value)});
+
+function createGallery(token, results, selected) {
+  const zoom = $("#duplicateViewer img");
+  const visible = new Map(), pending = new Set();
+  let files, position;
+  // Only request visible copies and discard decoded images when they leave the list.
+  function load() {
+    if (!token) return;
+    if (viewer.open) {
+      if (!pending.has("zoom") && !zoom.dataset.loaded) {
+        pending.add("zoom");
+        send("duplicate_preview", {token, id:files[position].id, large:true});
+      }
+      return;
+    }
+    for (const [id, img] of visible) {
+      if (pending.size >= 2) break;
+      if (!pending.has(id) && !img.dataset.loaded) {
+        pending.add(id);
+        send("duplicate_preview", {token, id});
+      }
+    }
+  }
+  function clear(img) {
+    img.removeAttribute("src");
+    delete img.dataset.loaded;
+    img.previousElementSibling.textContent = t("Загружаю превью…");
+  }
+  const observer = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      const id = Number(target.dataset.id);
+      if (isIntersecting) visible.set(id, target);
+      else {
+        visible.delete(id);
+        clear(target);
+      }
+    }
+    load();
+  }, {root:results, rootMargin:"160px 0px"});
+
+  function show(index) {
+    stopVideo();
+    position = (index + files.length) % files.length;
+    const file = files[position];
+    $("#viewerPosition").textContent = t(file.duration ? "Видео" : "Фото") + " · " + (position+1) + t(" из ") + files.length;
+    const choice = $("#viewerChoice"), trash = selected.has(file.id);
+    choice.classList.toggle("trash", trash);
+    choice.replaceChildren(icon(trash ? "trash" : "check"), t(trash ? "В корзину" : "Оставить"));
+    $("#viewerName").textContent = file.path;
+    $("#viewerInfo").textContent = fileDetails(file);
+    clear(zoom);
+    if (file.duration) {
+      video = {token, id:file.id};
+      surface.hidden = $("#videoControls").hidden = false;
+      mute.disabled = !file.audio;
+      playerState({...video, position:0, duration:file.duration * 1000});
+    }
+    if (!viewer.open) viewer.showModal();
+    placeVideo("open");
+    load();
+  }
+  $("#viewerBack").onclick = () => show(position - 1);
+  $("#viewerNext").onclick = () => show(position + 1);
+  viewer.onkeydown = event => {
+    if (video && event.key === " ") {
+      event.preventDefault();
+      if (!event.repeat) videoCommand("toggle");
+    }
+    if (event.target === seek) return;
+    if (event.key === "ArrowLeft") show(position - 1);
+    if (event.key === "ArrowRight") show(position + 1);
+  };
+  viewer.onclose = () => { stopVideo(); clear(zoom); load() };
+  return {
+    add(group, index) {
+      const file = group[index], button = ui("button","preview"), img = ui("img");
+      img.alt = "";
+      img.dataset.id = file.id;
+      button.setAttribute("aria-label",t("Увеличить") + " " + file.path);
+      button.append(ui("span","",t("Загружаю превью…")), img, icon("expand"));
+      if (file.duration) button.append(ui("small","",mediaTime(Math.round(file.duration))));
+      button.onclick = () => { files = group; show(index) };
+      observer.observe(img);
+      return button;
+    },
+    receive({token:scan, id, large, data}) {
+      if (scan !== token) return;
+      pending.delete(large ? "zoom" : id);
+      if (large && (!viewer.open || files[position].id !== id)) return load();
+      const img = large ? zoom : visible.get(id);
+      if (img) {
+        img.dataset.loaded = "true";
+        if (data) img.src = data;
+        else img.previousElementSibling.textContent = t("Превью недоступно");
+      }
+      load();
+    },
+    dispose() {
+      stopVideo();
+      observer.disconnect();
+      visible.clear();
+      viewer.close();
+      clear(zoom);
+      viewer.onclose = viewer.onkeydown = $("#viewerBack").onclick = $("#viewerNext").onclick = null;
+    }
+  };
+}
+
+function duplicateView({folder, busy, index, total, groups, checked, failed, error, token,
+                        trashing, moved, size, skipped, cancelled, reset}) {
   const status = $("#duplicateStatus"), bar = $("#duplicateBar"), results = $("#duplicateResults");
   const note = $("#duplicateNote");
+  const activity = t(trashing ? "Перемещаю в корзину…" : "Сравниваю файлы…");
   if (index != null) {
     bar.max = total;
     bar.value = index;
-    status.textContent = t("Сравниваю файлы…") + " " + index + t(" из ") + total;
+    status.textContent = activity + " " + index + t(" из ") + total;
     return;
   }
-  note.hidden = !error && !failed;
+  note.hidden = !error && !failed && !skipped;
   if (error) {
     note.textContent = t(error);
-    return;
+    if (!reset) return;
   }
+  duplicates.dataset.trashing = String(Boolean(trashing));
+  $("#duplicates .icon.close").disabled = Boolean(trashing);
+  $("#duplicateIntro").hidden = Boolean(groups?.length || trashing || moved != null);
+  $("#duplicateHint").hidden = !groups?.length;
+  duplicateTrash.hidden = true;
+  duplicateTrash.onclick = null;
   if (folder) $("#duplicateFolder span").textContent = folder;
   duplicateFolder.disabled = Boolean(busy);
   duplicateStart.hidden = Boolean(busy);
-  duplicateStart.textContent = t(groups ? "Проверить снова" : "Найти дубликаты");
-  $("#duplicateCancel").textContent = t(busy ? "Остановить поиск" : "Закрыть");
+  duplicateStart.textContent = t(groups || moved != null ? "Проверить снова" : "Найти дубликаты");
+  duplicateCancel.disabled = false;
+  duplicateCancel.textContent = t(trashing ? "Остановить" : busy ? "Остановить поиск" : "Закрыть");
   bar.hidden = !busy;
   bar.value = 0;
+  gallery?.dispose();
+  gallery = null;
   results.onscroll = null;
   results.replaceChildren();
-  status.textContent = busy ? t("Сравниваю файлы…") : "";
+  status.textContent = busy ? activity : "";
+  if (moved != null) {
+    status.textContent = (cancelled ? t("Остановлено. ") : "") + t("В корзине — ") + moved + " · " + bytes(size);
+    note.textContent = [skipped && t("Файл или оставленная копия изменились. Пропущено — ") + skipped,
+                        failed && t("Не удалось переместить в корзину — ") + failed].filter(Boolean).join(" · ");
+    return;
+  }
   if (!groups) return;
   const copies = groups.reduce((count, group) => count + group.files.length - 1, 0);
   const summary = groups.length ? (isEnglish() ? "Groups " + groups.length + " · Extra copies " + copies :
     "Групп " + groups.length + " · Лишних копий " + copies) : t("Дубликатов не найдено");
   status.textContent = summary + (isEnglish() ? " · Checked " : " · Проверено ") + checked;
-  if (failed) note.textContent = (isEnglish() ? "Unreadable items " : "Не удалось прочитать — ") + failed;
+  const unreadable = (isEnglish() ? "Unreadable items " : "Не удалось прочитать — ") + failed;
+  if (failed) note.textContent = unreadable;
+  if (!groups.length) return;
+
+  // Select across all groups, including the rows not yet rendered.
+  const selected = new Set();
+  let amount = 0;
+  for (const {files} of groups) {
+    for (const file of files.slice(1)) {
+      selected.add(file.id);
+      amount += file.size;
+    }
+  }
+  gallery = createGallery(token, results, selected);
+  function updateTrash() {
+    duplicateTrash.disabled = !selected.size;
+    $("#duplicateTrash span").textContent = t("В корзину") + " · " + selected.size + " (" + bytes(amount) + ")";
+  }
+  duplicateTrash.hidden = false;
+  duplicateTrash.onclick = () => {
+    duplicateTrash.disabled = true;
+    send("duplicate_trash", {token, ids:[...selected]});
+  };
+  updateTrash();
   let i = 0, offset = 0, group;
   function showMore() {
     for (let n = 0; i < groups.length && n < 80; n++) {
@@ -411,11 +644,37 @@ function duplicateView({folder, busy, index, total, groups, checked, failed, err
         results.append(group);
       }
       const file = files[offset++];
-      const row = ui("button","duplicate-file");
-      row.append(ui("span","",file.path), ui("small","",bytes(file.size)),icon("folder"));
+      const line = ui("div","duplicate-row"), row = ui("button","duplicate-file");
+      const description = ui("span","",file.path);
+      description.append(ui("small","",fileDetails(file)));
+      row.append(icon("folder"), description);
       row.setAttribute("aria-label",t("Открыть папку файла") + " " + file.path);
       row.onclick = () => send("duplicate_open", {id:file.id});
-      group.append(row);
+      const label = ui("label","keep"), keep = ui("input");
+      keep.type = "checkbox";
+      keep.checked = !selected.has(file.id);
+      keep.setAttribute("aria-label", t("Оставить") + " " + file.path);
+      keep.onchange = () => {
+        if (keep.checked) {
+          selected.delete(file.id);
+          amount -= file.size;
+        } else {
+          if (!files.some(f => f !== file && !selected.has(f.id))) {
+            keep.checked = true;
+            note.hidden = false;
+            note.textContent = t("Сначала отметьте другой файл в этой группе, чтобы оставить хотя бы одну копию.");
+            return;
+          }
+          selected.add(file.id);
+          amount += file.size;
+        }
+        note.hidden = !failed;
+        if (failed) note.textContent = unreadable;
+        updateTrash();
+      };
+      label.append(keep, t("Оставить"));
+      line.append(gallery.add(files, offset - 1), row, label);
+      group.append(line);
       if (offset === files.length) { i++; offset = 0 }
     }
     if (i === groups.length) results.onscroll = null;
@@ -523,8 +782,12 @@ function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, 
 }
 window.dock = {
   translations(data) { english = data },
-  render, error, paste, sortView, sortProgress, sortNotice, duplicateView,
-  confirmExit() { if (!$("#exitConfirm").open) $("#exitConfirm").showModal() },
+  duplicatePreview(data) { gallery?.receive(data) },
+  render, error, paste, sortView, sortProgress, sortNotice, duplicateView, playerState,
+  confirmExit() {
+    if (video) viewer.close();
+    if (!$("#exitConfirm").open) $("#exitConfirm").showModal();
+  },
   settings() { if (!$("dialog[open]")) $("#settings").showModal() },
   added() { reset(); filter = "all"; render(state); $("#toast").hidden = true; window.scrollTo(0,0) },
   sites(data) { sites = data; searchSites() }

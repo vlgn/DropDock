@@ -70,7 +70,7 @@ def unix_launcher(zig, folder, platform):
         binary.parent.mkdir()
         info = dict(CFBundleExecutable="DropDock", CFBundleName="DropDock", CFBundleDisplayName="DropDock",
                     CFBundleIdentifier="app.dropdock.Desktop", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.2.0", CFBundleVersion="4", CFBundleIconFile="DropDock.icns",
+                    CFBundleShortVersionString="1.3.0", CFBundleVersion="5", CFBundleIconFile="DropDock.icns",
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         png = icon(512)

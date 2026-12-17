@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Older Linux shortcuts invoke /usr/bin/python3 directly, outside the installed environment.
@@ -13,12 +14,12 @@ if __name__ == "__main__" and sys.platform.startswith("linux") and sys.prefix ==
         os.execv(python, [str(python), "-E", "-s", "-B", *sys.argv])
 
 from PySide6.QtCore import QLocale, QObject, QStandardPaths, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QColor, QDesktopServices, QIcon
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 from downloads import ACTIVE, CHILD_FLAGS, ENGINE, ROOT, Queue
 from duplicates import DuplicateScan
@@ -46,6 +47,54 @@ class Bridge(QObject):
         self.parent().message(json.loads(data))
 
 
+class VideoSurface(QWidget):
+    """Draw decoded frames in the gallery, with playback controls in the web view."""
+
+    def __init__(self, window, token, index):
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoFrame, QVideoSink
+
+        super().__init__(window)
+        self.token, self.index = token, index
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.media = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.audio.setMuted(window.video_muted)
+        self.sink = QVideoSink(self)
+        self.options = QVideoFrame.PaintOptions()
+        self.options.backgroundColor = QColor("#0e121c")
+        self.media.setAudioOutput(self.audio)
+        self.media.setVideoSink(self.sink)
+        self.sink.videoFrameChanged.connect(self.frame_changed, Qt.QueuedConnection)
+        self.media.playbackStateChanged.connect(self.report, Qt.QueuedConnection)
+        self.media.positionChanged.connect(self.report, Qt.QueuedConnection)
+        self.media.durationChanged.connect(self.report, Qt.QueuedConnection)
+        self.media.errorOccurred.connect(self.report, Qt.QueuedConnection)
+
+    @Slot()
+    def frame_changed(self):
+        if (self.parent().player is self and self.media.playbackState() != self.media.PlaybackState.StoppedState
+                and self.sink.videoFrame().isValid()):
+            if not self.isVisible():
+                self.show()
+                self.raise_()
+            self.update()
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            self.sink.videoFrame().paint(painter, self.rect(), self.options)
+
+    @Slot()
+    def report(self):
+        if self.parent().player is not self:
+            return
+        failed = not self.media.isAvailable() or self.media.error() != self.media.Error.NoError
+        if failed or self.media.playbackState() == self.media.PlaybackState.StoppedState:
+            self.hide()
+        self.parent().send("playerState", dict(token=self.token, id=self.index, failed=failed,
+                                              playing=self.media.isPlaying(), position=self.media.position(),
+                                              duration=self.media.duration(), muted=self.audio.isMuted()))
+
+
 class DropDock(QWebEngineView):
     posted = Signal(object, tuple)
 
@@ -61,6 +110,10 @@ class DropDock(QWebEngineView):
         self.sort_plan = None
         self.sort_state = "idle"
         self.duplicates = None
+        self.player = None
+        self.video_muted = False
+        self.previews = ThreadPoolExecutor(max_workers=2)
+        self.trashing = False
         self.exit_confirmed = False
         folder = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         self.queue = Queue(path or state_path(), Path(folder) / "DropDock", self.dispatch,
@@ -135,8 +188,16 @@ class DropDock(QWebEngineView):
                     self.choose(action)
                 case "sort_folder" | "sort_scan" | "sort_move" | "sort_stop" | "sort_open" | "sort_reset":
                     self.sort_action(action, msg.get("split") is True)
-                case "duplicate_folder" | "duplicate_scan" | "duplicate_open" | "duplicate_close":
+                case "duplicate_folder" | "duplicate_scan" | "duplicate_open" | "duplicate_close" | "duplicate_stop":
                     self.duplicate_action(action, key)
+                case "duplicate_trash":
+                    self.trash_duplicates(msg.get("token"), msg.get("ids"))
+                case "duplicate_video":
+                    self.video_action(msg)
+                case "duplicate_preview":
+                    scan = self.duplicates
+                    if scan and scan.token and msg.get("token") == scan.token and not self.trashing:
+                        self.previews.submit(self.load_preview, scan, scan.token, key, msg.get("large") is True)
                 case "forget":
                     self.queue.state["cookies"] = ""
                     self.queue.save()
@@ -161,7 +222,12 @@ class DropDock(QWebEngineView):
 
     def duplicate_action(self, action, key):
         scan = self.duplicates
+        if self.trashing or action == "duplicate_stop":
+            if self.trashing and action == "duplicate_stop":
+                scan.stop()
+            return
         if action == "duplicate_close":
+            self.stop_video()
             if scan:
                 scan.stop()
             self.duplicates = None
@@ -179,6 +245,7 @@ class DropDock(QWebEngineView):
                 return
             root = Path(selected)
         if scan:
+            self.stop_video()
             scan.stop()
         scan = self.duplicates = DuplicateScan(root)
         self.send("duplicateView", dict(folder=str(root), busy=action == "duplicate_scan"))
@@ -194,6 +261,87 @@ class DropDock(QWebEngineView):
             self.dispatch(update, result)
 
         threading.Thread(target=run, daemon=True).start()
+
+    def load_preview(self, scan, token, key, large):
+        data = scan.preview(token, key, large)
+        if token == scan.token and not scan.cancel.is_set():
+            self.dispatch(self.send, "duplicatePreview", dict(token=token, id=key, large=large, data=data))
+
+    def stop_video(self):
+        if self.player:
+            player, self.player = self.player, None
+            player.hide()
+            player.media.stop()
+            player.media.setSource(QUrl())
+            player.deleteLater()
+
+    def video_action(self, msg):
+        scan = self.duplicates
+        token, index, op = msg.get("token"), msg.get("id"), msg.get("op")
+        if not scan or not token or token != scan.token or type(index) is not int or self.trashing:
+            return
+        if op == "open":
+            self.stop_video()
+            if not scan.folder(index) or not scan.matches[index][2]:
+                self.send("playerState", dict(token=token, id=index, failed=True))
+                return
+            try:
+                self.player = VideoSurface(self, token, index)
+            except ImportError:
+                self.send("playerState", dict(token=token, id=index, failed=True))
+                return
+            self.player.media.setSource(QUrl.fromLocalFile(str(scan.matches[index][0])))
+            self.player.report()
+        player = self.player
+        if not player or player.index != index:
+            return
+        if op in ("open", "place"):
+            rect = msg.get("rect")
+            if isinstance(rect, list) and len(rect) == 4 and all(type(n) is int and 0 <= n < 65536 for n in rect):
+                player.setGeometry(*rect)
+        elif op == "toggle":
+            if player.media.isPlaying():
+                player.media.pause()
+            else:
+                player.media.play()
+        elif op == "seek" and type(msg.get("ms")) is int:
+            if player.media.playbackState() == player.media.PlaybackState.StoppedState:
+                player.media.pause()
+            player.media.setPosition(max(0, min(player.media.duration(), msg["ms"])))
+        elif op == "mute":
+            self.video_muted = not self.video_muted
+            player.audio.setMuted(self.video_muted)
+            player.report()
+        elif op == "close":
+            self.stop_video()
+
+    def trash_duplicates(self, token, ids):
+        if self.trashing:
+            return
+        scan = self.duplicates
+        invalid = "Результаты устарели. Проверьте папку снова."
+        if not scan or not token or token != scan.token:
+            self.send("duplicateView", dict(error=invalid))
+            return
+        self.stop_video()
+        self.trashing = True
+        self.send("duplicateView", dict(busy=True, trashing=True))
+
+        def progress(index, total):
+            self.dispatch(self.send, "duplicateView", dict(index=index, total=total, trashing=True))
+
+        def finish(result):
+            self.trashing = False
+            self.send("duplicateView", result)
+
+        def run():
+            try:
+                result = scan.trash(ids, progress)
+            except ValueError:
+                result = dict(error=invalid, reset=True)
+            self.dispatch(finish, result)
+
+        threading.Thread(target=run, daemon=False).start()
 
     def sort_action(self, action, split):
         plan = self.sort_plan
@@ -275,6 +423,10 @@ class DropDock(QWebEngineView):
         self.send("error", "Не удалось открыть папку. Проверьте, что она доступна.")
 
     def closeEvent(self, event):
+        if self.trashing:
+            self.send("duplicateView", dict(error="Дождитесь окончания удаления или нажмите «Остановить»."))
+            event.ignore()
+            return
         if self.sort_state == "move":
             self.send("sortNotice", "Дождитесь окончания сортировки или нажмите «Остановить».")
             event.ignore()
@@ -285,8 +437,10 @@ class DropDock(QWebEngineView):
             return
         if self.sort_state == "scan":
             self.sort_plan.cancel.set()
+        self.stop_video()
         if self.duplicates:
             self.duplicates.stop()
+        self.previews.shutdown(wait=False, cancel_futures=True)
         self.queue.close()
         event.accept()
 

@@ -37,17 +37,25 @@ Paste one or more links with Ctrl+V or ⌘V, or drag them in from your browser. 
 
 Starting with 1.1.1, DropDock remembers individual files in the download folder you chose. Paste the same album or profile link to check for new files. DropDock still contacts the site to read the listing. It skips recognized files that are still on disk and downloads new or missing items. The queue shows how many files were already on disk.
 
+For Bunkr albums, DropDock checks saved files against the album listing before requesting individual download links. Recognized files with matching sizes need no extra lookup. Files in an album can download in parallel. For Bunkr, the engine downloads one file at a time from each server.
+
 **Sort files** updates this record even when it renames a file to avoid a conflict. Clearing the queue or restarting DropDock keeps the record. Select a different download folder to save another copy.
 
 DropDock checks the local file identity, size and modification time, plus the size reported by the site when available. Moving files outside DropDock, a site changing its links or sorting files before they were recorded can cause repeat downloads. If a site replaces content at the same address without reporting a different size, the change may go undetected. Files sorted before 1.1.1 have no automatic link to their original source.
 
 ## Find visual duplicates
 
-Open **Duplicates**, select a folder and choose **Find duplicates**. DropDock scans subfolders locally, including while downloads continue. It skips unfinished `.part` files. Select a match to open its folder. The scan does not move or delete files.
+Open **Duplicates**, select a folder and choose **Find duplicates**. DropDock scans subfolders locally, including while downloads continue. It skips unfinished `.part` files. The scan does not move or delete files.
+
+Compare photos or frames from the middle of videos side by side in each group. Click a thumbnail to enlarge it. The top bar shows which files will be kept or moved to the trash. Click a file name in the list to open its folder.
+
+Click the video or press **Space** to play or pause. Use the controls below the video to seek or mute audio. Browse copies with the on-screen arrows or the left and right arrow keys. Playback stops when you switch copies or press **Esc** to return to the list.
 
 DropDock compares decoded photos and video frames. Different names, tags and audio tracks are ignored. It can recognize resized and recompressed copies. For long videos it checks duration and samples several points before comparing the video streams. A different encoding may require a full frame comparison, which can take time. **Stop search** cancels the scan.
 
-Review matches before deciding which copies to keep. Very small differences may be missed, and heavy compression, cropping or changes in timing can prevent a match.
+DropDock checks **Keep** for the highest-resolution file in each group. To break ties it considers format and file size for photos, and the presence of audio, frame rate, bitrate and file size for videos. This is an estimate. Review the selection, especially when videos have different soundtracks. Very small differences may be missed, and heavy compression, cropping or changes in timing can prevent a match.
+
+Check additional files to keep them too. To switch copies, check another file in the same group first. **Move to trash** shows the file count and total size. One click moves unchecked copies from all groups to the system trash. DropDock skips a move if the file or the copy being kept has changed since the scan. **Stop** interrupts the operation. Files already moved stay in the trash.
 
 ## Sort local files
 

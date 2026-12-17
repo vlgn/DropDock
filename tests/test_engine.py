@@ -97,6 +97,8 @@ class EngineTest(unittest.TestCase):
         from yarl import URL
 
         sizes = [("test.png", 2056), ("skip.mp4", 10000)]
+        lookups = []
+        unavailable = {2}
 
         async def album(_, url):
             entries = [dict(id=i, name=name, original=None, extension="image", type="file",
@@ -107,7 +109,8 @@ class EngineTest(unittest.TestCase):
                                  + json.dumps(entries) + ';</script>', 'html.parser')
 
         async def lookup(_, file_id):
-            if file_id == 2:
+            lookups.append(file_id)
+            if file_id in unavailable:
                 raise ScrapeError(404)
             return bunkr.FileDownload(src=URL(self.base + ("/test.png" if file_id == 0 else "/skip.mp4")))
 
@@ -137,13 +140,17 @@ class EngineTest(unittest.TestCase):
         plan.scan()
         plan.move(history_path=self.history)
         self.server.requests.clear()
+        lookups.clear()
+        unavailable.add(0)
         self.assertEqual(fetch("again")["status"], "existing")
+        self.assertNotIn(0, lookups)
         self.assertEqual(self.server.requests, [])
         sizes.append(("missing.png", 1024))
         missing = fetch("no-link")
         self.assertEqual((missing["status"], missing["existing"], missing["failed"], missing["link_errors"]),
                          ("partial", 1, 1, 0))
         sizes.pop()
+        unavailable.remove(0)
         sizes[0] = ("test.png", 3000)
         self.assertEqual(fetch("size-changed")["status"], "done")
         self.assertEqual(len(self.server.requests), 1)

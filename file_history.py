@@ -24,7 +24,11 @@ def source_key(root, item):
         source = item.url.path
     else:
         source = str(item.url)
-    identity = json.dumps([os.path.normcase(root), item.domain, source])
+    return source_digest(root, item.domain, source)
+
+
+def source_digest(root, domain, source):
+    identity = json.dumps([os.path.normcase(root), domain, source])
     return hashlib.sha256(identity.encode()).digest()
 
 

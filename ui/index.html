@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' qrc:; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' qrc:; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>DropDock</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="qrc:///qtwebchannel/qwebchannel.js"></script>
@@ -71,16 +71,43 @@
       <h2 id="duplicateTitle">Поиск дубликатов</h2>
       <button class="icon close" title="Закрыть"><i data-icon="x"></i></button>
     </div>
-    <p>Сравним фото и видеоряд во всех подпапках. Имена, метаданные и звук не учитываются. Файлы останутся на месте.</p>
+    <p id="duplicateIntro">Сравним фото и видеоряд во всех подпапках и выберем лучшую копию в каждой группе. Поиск ничего не удаляет.</p>
+    <p id="duplicateHint" hidden>Останутся только отмеченные файлы. Проверьте выбор, особенно если у видео разный звук.</p>
     <button id="duplicateFolder" class="pick" title="Выбрать папку"><i data-icon="folder"></i><span></span><i data-icon="chevron"></i></button>
     <div id="duplicateStatus" role="status"></div>
     <progress id="duplicateBar" aria-labelledby="duplicateStatus" hidden></progress>
     <div id="duplicateResults"></div>
     <p id="duplicateNote" role="alert" hidden></p>
     <div class="buttons">
+      <button id="duplicateTrash" hidden><i data-icon="trash"></i><span></span></button>
       <button id="duplicateCancel" class="close">Закрыть</button>
       <button id="duplicateStart" class="primary" autofocus>Найти дубликаты</button>
     </div>
+  </dialog>
+  <dialog id="duplicateViewer" aria-labelledby="viewerName">
+    <div class="heading">
+      <strong id="viewerPosition"></strong>
+      <span id="viewerChoice"></span>
+      <button class="icon close" title="Закрыть" autofocus><i data-icon="x"></i></button>
+    </div>
+    <div class="viewer-body">
+      <button id="viewerBack" class="icon" title="Предыдущий файл"><i data-icon="right"></i></button>
+      <div class="preview">
+        <span></span><img alt="" draggable="false">
+        <button id="videoSurface" hidden><i data-icon="resume"></i></button>
+      </div>
+      <button id="viewerNext" class="icon" title="Следующий файл"><i data-icon="right"></i></button>
+    </div>
+    <div id="videoControls" hidden>
+      <button id="videoPlay" class="icon"></button>
+      <span id="videoTime"></span>
+      <input id="videoSeek" type="range" min="0" step="any" value="0" aria-label="Перемотка">
+      <span id="videoDuration"></span>
+      <button id="videoMute" class="icon"></button>
+    </div>
+    <div id="videoError" role="status" hidden>Не удалось воспроизвести видео.</div>
+    <div id="viewerName"></div>
+    <div id="viewerInfo"></div>
   </dialog>
   <dialog id="sorter" aria-labelledby="sortTitle">
     <div class="heading">

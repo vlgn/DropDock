@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dropdock import DropDock, QApplication, QDesktopServices, QFileDialog, Qt, WEB
+from duplicates import FFMPEG
 from PySide6.QtCore import QEvent, QLocale, QPoint, QTimer
 from PySide6.QtTest import QTest
 
@@ -273,6 +275,27 @@ class WindowTest(unittest.TestCase):
         wait(lambda: self.js('$$(".duplicate-file").length === 2'))
         self.assertIn("Вторая папка", self.js('$("#duplicateResults").innerText'))
         self.assertTrue(self.js('document.documentElement.scrollWidth <= innerWidth'))
+        wait(lambda: self.js('[...$$(".duplicate-row img")].every(i => i.naturalWidth === 120)'))
+        self.assertTrue(self.js('$$(".duplicate-row")[0].offsetTop === $$(".duplicate-row")[1].offsetTop'))
+        self.mouse(".duplicate-row .preview")
+        wait(lambda: self.js('$("#duplicateViewer").open && $("#duplicateViewer img").naturalWidth === 120'))
+        self.assertTrue(self.js('$("#videoControls").hidden && $("#videoSurface").hidden'))
+        self.assertIsNone(self.app.player)
+        self.assertIn("исходник", self.js('$("#viewerName").textContent'))
+        self.assertEqual(self.js('$("#viewerChoice").textContent'), "Оставить")
+        self.mouse("#viewerNext")
+        wait(lambda: self.js('$("#viewerName").textContent.includes("Вторая папка")'))
+        self.assertEqual(self.js('$("#viewerChoice").textContent'), "В корзину")
+        QTest.keyClick(self.app.focusProxy(), Qt.Key_Left)
+        wait(lambda: self.js('$("#viewerName").textContent.includes("исходник")'))
+        QTest.keyClick(self.app.focusProxy(), Qt.Key_Escape)
+        wait(lambda: not self.js('$("#duplicateViewer").open'))
+        self.assertTrue(self.js('$("#duplicates").open && $$(".keep :checked").length === 1'))
+        (nested / "копия.png").write_bytes(b"changed")
+        self.click(".duplicate-row:last-child .preview")
+        wait(lambda: self.js('$("#duplicateViewer .preview span").textContent === "Превью недоступно"'))
+        self.assertFalse(self.js('$("#duplicateViewer img").hasAttribute("src")'))
+        self.click("#duplicateViewer .close")
         with patch.object(QDesktopServices, "openUrl", return_value=True) as launch:
             self.click(".duplicate-file")
             wait(lambda: launch.called)
@@ -280,6 +303,95 @@ class WindowTest(unittest.TestCase):
         self.click("#duplicates .close")
         wait(lambda: not self.js('$("#duplicates").open'))
         self.assertEqual(len(list(folder.rglob("*.png"))), 2)
+
+    def test_preview_scrolling(self):
+        from PySide6.QtGui import QImage
+
+        folder = self.root / "large"
+        folder.mkdir()
+        image = QImage(96, 64, QImage.Format_RGB32)
+        image.fill(Qt.red)
+        for i in range(80):
+            self.assertTrue(image.save(str(folder / f"{i}.png")))
+        self.queue.state.update(folder=str(folder), language="en")
+        self.app.send("render", self.queue.state)
+        self.click("#findDuplicates")
+        self.click("#duplicateStart")
+        wait(lambda: self.js('$$(".duplicate-row").length === 80 && $(".preview img").naturalWidth === 96'))
+        self.assertLess(self.js('$$(".duplicate-row img[src]").length'), 20)
+        self.assertFalse(self.js('$(".duplicate-row:last-child img").hasAttribute("src")'))
+        self.js('($("#duplicateResults").scrollTop = $("#duplicateResults").scrollHeight)')
+        wait(lambda: self.js('$(".duplicate-row:last-child img").naturalWidth === 96'))
+        self.assertFalse(self.js('$(".duplicate-row img").hasAttribute("src")'))
+        self.click(".duplicate-row:last-child .preview")
+        wait(lambda: self.js('$("#viewerPosition").textContent.includes("80 of 80")'))
+        self.click("#viewerNext")
+        wait(lambda: self.js('$("#viewerPosition").textContent.includes("1 of 80")'))
+        self.click("#duplicateViewer .close")
+        self.assertGreater(self.js('$("#duplicateResults").scrollTop'), 0)
+        self.click("#duplicateCancel")
+        wait(lambda: self.js('!$(".duplicate-row") && !$("#duplicateViewer img").hasAttribute("src")'))
+
+    @unittest.skipUnless(shutil.which(str(FFMPEG)), "needs FFmpeg")
+    def test_video_playback(self):
+        source, silent = self.root / "Ролик #1.mp4", self.root / "Без звука.mp4"
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=200x360:rate=15:duration=10",
+                        "-f", "lavfi", "-i", "anullsrc=d=10", "-c:v", "libx264", "-g", "15",
+                        "-c:a", "aac", str(source)], check=True)
+        subprocess.run([FFMPEG, "-v", "error", "-i", str(source), "-c", "copy", "-an", str(silent)], check=True)
+        self.queue.state["folder"] = str(self.root)
+        self.click("#findDuplicates")
+        self.click("#duplicateStart")
+        wait(lambda: self.js('$$(".duplicate-row").length === 2'))
+        self.assertIsNone(self.app.player)
+        self.mouse(".duplicate-row .preview")
+        wait(lambda: self.js('$("#duplicateViewer").open'))
+        self.assertTrue(self.js('$("#videoPlay").offsetWidth > 0'))
+        wait(lambda: self.app.player and self.app.player.media.hasAudio())
+        player = self.app.player
+        self.assertFalse(player.media.isPlaying())
+        self.mouse("#videoMute")
+        wait(lambda: player.audio.isMuted())
+        self.mouse("#videoSurface")
+        wait(lambda: player.isVisible() and player.media.position() > 200)
+        self.assertTrue(player.sink.videoFrame().isValid())
+        self.mouse("#videoPlay")
+        wait(lambda: not player.media.isPlaying())
+        self.mouse("#videoSeek")
+        wait(lambda: 4500 < player.media.position() < 5500)
+        self.assertFalse(player.media.isPlaying())
+        self.app.resize(670, 510)
+        wait(lambda: player.width() == self.js('$("#videoSurface").offsetWidth') < 670)
+        self.assertTrue(self.js('$("#duplicateViewer").scrollHeight <= $("#duplicateViewer").clientHeight'))
+        self.js('($("#videoSeek").value=9400, $("#videoSeek").dispatchEvent(new Event("change")))')
+        QTest.keyClick(self.app.focusProxy(), Qt.Key_Space)
+        wait(lambda: player.media.mediaStatus() == player.media.MediaStatus.EndOfMedia)
+        wait(lambda: not player.isVisible() and self.js('$("#videoPlay").title') == "Воспроизвести")
+        self.mouse("#videoSurface")
+        wait(lambda: player.media.isPlaying())
+        self.mouse("#viewerNext")
+        wait(lambda: self.app.player and self.app.player is not player and self.app.player.media.hasVideo())
+        self.assertFalse(self.app.player.media.isPlaying())
+        self.assertTrue(self.js('$("#videoMute").disabled'))
+        self.assertEqual(self.js('$("#viewerChoice").textContent'), "В корзину")
+        self.mouse("#videoPlay")
+        wait(lambda: self.app.player.isVisible() and self.app.player.media.isPlaying())
+        self.mouse("#viewerBack")
+        wait(lambda: self.app.player and self.app.player.media.hasAudio())
+        self.assertTrue(self.app.player.audio.isMuted())
+        self.mouse("#videoMute")
+        wait(lambda: not self.app.player.audio.isMuted())
+        self.mouse("#videoPlay")
+        wait(lambda: self.app.player.media.isPlaying())
+        QTest.keyClick(self.app.focusProxy(), Qt.Key_Escape)
+        wait(lambda: self.app.player is None)
+        self.assertTrue(self.js('$("#duplicates").open && $$(".keep :checked").length === 1'))
+        silent.write_bytes(b"changed")
+        self.click(".duplicate-row:last-child .preview")
+        wait(lambda: self.js('!$("#videoError").hidden'))
+        self.assertIsNone(self.app.player)
+        self.click("#duplicateViewer .close")
+        self.click("#duplicateCancel")
 
     def test_many_duplicate_results(self):
         self.click("#findDuplicates")
@@ -289,6 +401,7 @@ class WindowTest(unittest.TestCase):
             self.app.send("duplicateView", dict(checked=1000, groups=groups))
             wait(lambda: self.js('$$(".duplicate-file").length > 0'))
             self.assertLess(self.js('$$(".duplicate-file").length'), 1000)
+            self.assertIn(str(1000-len(groups)), self.js('$("#duplicateTrash").textContent'))
             for _ in range(20):
                 count = self.js('$$(".duplicate-file").length')
                 if count == 1000:
@@ -297,8 +410,82 @@ class WindowTest(unittest.TestCase):
                 wait(lambda: self.js('$$(".duplicate-file").length') > count)
             self.assertEqual(self.js('$$(".duplicate-file").length'), 1000)
             self.assertEqual(self.js('$$(".duplicate-group").length'), len(groups))
+            self.assertEqual(self.js('$$(".keep :checked").length'), len(groups))
         self.click("#duplicateCancel")
         wait(lambda: self.js('!$("#duplicates").open'))
+
+    def test_trash_duplicates(self):
+        from PySide6.QtGui import QImage
+
+        self.app.resize(670, 510)
+        folder = self.root / "Duplicates"
+        folder.mkdir()
+        for color in ("red", "blue"):
+            for width in (320, 640):
+                image = QImage(width, width, QImage.Format_RGB32)
+                image.fill(Qt.red if color == "red" else Qt.blue)
+                self.assertTrue(image.save(str(folder / f"{color}-{width}.png")))
+        self.queue.state["folder"] = str(folder)
+        self.click("#findDuplicates")
+        self.click("#duplicateStart")
+        wait(lambda: self.js('$$(".keep :checked").length === 2'))
+        self.assertIn("640×640", self.js('$(".duplicate-file").textContent'))
+        self.assertTrue(self.js('$("#duplicates").scrollHeight <= $("#duplicates").clientHeight'))
+        with patch("duplicates.QFile") as qt:
+            self.app.message(dict(action="duplicate_trash", token="stale", ids=[0]))
+            self.assertFalse(self.app.trashing)
+            self.mouse(".keep input")
+            wait(lambda: self.js('$("#duplicateNote").textContent.includes("другой файл")'))
+            self.assertEqual(self.js('$$(".keep :checked").length'), 2)
+            self.click(".duplicate-group .duplicate-row:last-child input")
+            self.assertIn("· 1 (", self.js('$("#duplicateTrash").textContent'))
+            self.click(".duplicate-group:last-child .duplicate-row:last-child input")
+            self.assertTrue(self.js('$("#duplicateTrash").disabled'))
+            self.click(".keep input")
+            self.assertFalse(self.js('$("#duplicateTrash").disabled'))
+            qt.moveToTrash.assert_not_called()
+            destination = self.root / "trash.png"
+            qt.moveToTrash.side_effect = lambda name: Path(name).rename(destination) is not None
+            self.mouse("#duplicateTrash")
+            wait(lambda: self.js('$("#duplicateStatus").textContent.includes("В корзине — 1")'))
+            self.assertTrue(self.js('$("#duplicateTrash").hidden'))
+            self.assertEqual(qt.moveToTrash.call_count, 1)
+            self.assertEqual(QImage(str(destination)).width(), 640)
+            self.assertEqual(len(list(folder.glob("*.png"))), 3)
+            self.click("#duplicateStart")
+            wait(lambda: self.js('$$(".duplicate-group").length === 1'))
+            self.assertEqual(self.js('$$(".duplicate-file").length'), 2)
+            self.click("#duplicateCancel")
+
+    def test_trash_stop_and_failure(self):
+        from PySide6.QtGui import QImage
+
+        image = QImage(120, 80, QImage.Format_RGB32)
+        image.fill(Qt.blue)
+        for i in range(4):
+            self.assertTrue(image.save(str(self.root / f"{i}.png")))
+        self.queue.state.update(folder=str(self.root), language="en")
+        self.app.send("render", self.queue.state)
+        self.click("#findDuplicates")
+        self.click("#duplicateStart")
+        wait(lambda: self.js('$$(".duplicate-row").length === 4'))
+        self.assertIn("Move to trash · 3", self.js('$("#duplicateTrash").textContent'))
+        hold = threading.Event()
+        with patch("duplicates.QFile") as qt:
+            qt.moveToTrash.side_effect = lambda _: hold.wait(5) and False
+            try:
+                self.click("#duplicateTrash")
+                wait(lambda: qt.moveToTrash.called and self.js('$("#duplicateCancel").textContent === "Stop"'))
+                self.assertFalse(self.app.close())
+                self.click("#duplicateCancel")
+                wait(lambda: self.app.duplicates.cancel.is_set())
+            finally:
+                hold.set()
+            wait(lambda: self.js('$("#duplicateStatus").textContent.includes("Stopped.")'))
+            self.assertIn("Could not move to trash — 1", self.js('$("#duplicateNote").textContent'))
+            self.assertEqual(qt.moveToTrash.call_count, 1)
+            self.assertEqual(len(list(self.root.glob("*.png"))), 4)
+        self.click("#duplicateCancel")
 
     def test_sort_cancel(self):
         folder = self.root / "Архив"
@@ -596,7 +783,7 @@ class WindowTest(unittest.TestCase):
         self.pick_directory("#folder", destination)
         wait(lambda: self.queue.state["folder"] == str(destination))
         self.click("#catalog")
-        self.js('($("input").value = "redgif", searchSites())')
+        self.js('($("#sites input").value = "redgif", searchSites())')
         wait(lambda: self.js('$("#matches").textContent.includes("redgifs.com")'))
         self.click("#sites .close")
         self.click("#preferences")

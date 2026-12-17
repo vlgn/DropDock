@@ -197,20 +197,67 @@ dialog input { font-size: 15px }
 #exitConfirm button { justify-content: center; height: 42px; min-width: 108px; border-radius: 11px }
 #leave { color: var(--danger); background: color-mix(in srgb, currentColor 10%, transparent) }
 #leave:hover { background: color-mix(in srgb, currentColor 18%, transparent) }
-#duplicates { width: min(680px, 94%); max-height: calc(100vh - 26px) }
+#duplicates { width: min(750px, 94%); max-height: calc(100vh - 26px) }
+#duplicates:has(.duplicate-group) { width: min(1000px, 95%) }
+#duplicates[open] { display: flex; flex-direction: column }
+#duplicates > :not(#duplicateResults) { flex: none }
+#duplicates p { margin: 10px 0 0 }
 #duplicateFolder { color: var(--text) }
-#duplicateFolder:disabled { opacity: .6; pointer-events: none }
+#duplicates button:disabled { opacity: .55; pointer-events: none }
 #duplicateFolder i, .duplicate-group strong { color: var(--blue) }
 #duplicateStatus:not(:empty) { margin-top: 16px; font-size: 15px; font-weight: 650 }
-#duplicateResults { overflow: auto; max-height: clamp(120px, 100vh - 350px, 410px) }
-.duplicate-group { background: var(--field); border: 1px solid var(--line); padding: 10px; border-radius: 12px; margin-top: 12px }
-.duplicate-group strong { display: flex; align-items: center; gap: 8px; padding: 4px 8px 7px; font-size: 14px }
-.duplicate-file { width: 100%; padding: 9px 8px; text-align: left; font-size: 14px; font-weight: 500; gap: 12px }
+#duplicateResults { overflow: auto; max-height: 68vh; overscroll-behavior: contain }
+.duplicate-group { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; padding: 12px 4px 4px }
+.duplicate-group strong { grid-column: 1/-1; display: flex; align-items: center; gap: 8px; font-size: 14px }
+@media (min-width: 890px) {
+  .duplicate-group:has(.duplicate-row:nth-child(4)) { grid-template-columns: repeat(3,minmax(0,1fr)) }
+}
+.duplicate-row { display: grid; grid-template-columns: minmax(0,1fr) auto; grid-template-rows: auto 1fr; align-items: center; gap: 5px; background: var(--field); border: 1px solid var(--border); padding: 6px; border-radius: 13px }
+.duplicate-row:has(:checked) { border-color: var(--success) }
+.preview { position: relative; display: grid; place-items: center; overflow: hidden; background: var(--soft); border-radius: 8px; color: var(--dim); font-size: 14px }
+button.preview { grid-column: 1/-1; height: clamp(100px, 24vh, 280px); cursor: zoom-in }
+.preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.preview img:not([src]) { opacity: 0 }
+.preview:has(img[src]) > span { visibility: hidden }
+button.preview svg, .preview small { position: absolute; background: #101623b8; color: white; border-radius: 6px; right: 7px }
+button.preview svg { width: 26px; height: 26px; padding: 5px; top: 7px }
+button.preview:hover svg { background: #305fe9 }
+.preview small { bottom: 7px; font-size: 13px; padding: 2px 6px; font-variant-numeric: tabular-nums }
+.duplicate-file { min-width: 0; padding: 5px; text-align: left; font-size: 14px; font-weight: 550; gap: 8px }
+.duplicate-file svg { color: var(--dim) }
 .duplicate-file span { overflow-wrap: anywhere; flex: 1 }
-.duplicate-file small { color: var(--dim); font-size: 14px; white-space: nowrap }
+.duplicate-file small { display: block; color: var(--dim); font-size: 14px; margin-top: 3px }
 .duplicate-file:hover { background: var(--tint) }
+.keep { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--secondary); font-weight: 600; font-size: 14px; padding: 9px; border-radius: 9px }
+.keep input { width: 17px; height: 17px; margin: 0; cursor: pointer; accent-color: #108261 }
+.keep:has(:checked) { color: var(--success); background: color-mix(in srgb, currentColor 10%, transparent) }
+.keep:hover, .keep:focus-within { outline: 1px solid currentColor }
+#duplicateViewer { width: min(1300px, 96vw); padding: 16px; max-height: 96vh }
+#duplicateViewer::backdrop { background: #080e1dcc }
+#viewerChoice { margin-right: auto; margin-left: 6px; display: flex; align-items: center; gap: 5px; color: var(--success); font-size: 14px; font-weight: 600 }
+#viewerChoice.trash { color: var(--danger) }
+.viewer-body { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; margin: 10px 0 }
+.viewer-body .preview { height: min(76vh, 96vh - 164px); background: #0e121c; color: #c1cde3; user-select: none }
+.viewer-body > button { width: 40px; height: 40px; background: var(--soft) }
+#viewerBack svg { transform: rotate(180deg) }
+#duplicateViewer:has(#videoControls:not([hidden]), #videoError:not([hidden])) .preview { height: min(72vh, 96vh - 222px) }
+#videoSurface { position: absolute; inset: 0; justify-content: center; color: white }
+#videoSurface i { padding: 17px; border-radius: 50%; background: #101623c9; box-shadow: 0 2px 12px #0004 }
+#videoSurface:hover i, #videoSurface:focus-visible i { background: #305fe9 }
+#videoSurface svg { width: 28px; height: 28px; fill: currentColor }
+#videoControls { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 14px; font-variant-numeric: tabular-nums }
+#videoControls .icon { color: var(--text) }
+#videoControls .icon:hover { background: var(--tint); color: var(--blue) }
+#videoControls :disabled { opacity: .45; pointer-events: none }
+#videoSeek { accent-color: var(--blue); cursor: pointer; margin: 0 }
+#videoSeek:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px }
+#videoError { margin-bottom: 12px; color: var(--danger) }
+#viewerName { font-weight: 600; overflow-wrap: anywhere; max-height: 2lh; overflow: auto }
+#viewerInfo { font-size: 14px; color: var(--secondary); margin-top: 5px }
 #duplicateNote { color: var(--danger) }
-#duplicates .buttons { margin-top: 12px }
+#duplicates .buttons { margin-top: 12px; gap: 16px; flex-wrap: wrap }
+#duplicateTrash { margin-right: auto; padding: 0 13px; min-height: 42px; color: var(--danger); background: color-mix(in srgb, currentColor 10%, transparent) }
+#duplicateTrash:hover { background: color-mix(in srgb, currentColor 18%, transparent) }
 #sorter { width: min(530px, 94%); max-height: calc(100vh - 26px) }
 #sorter button:disabled { opacity: .52; pointer-events: none }
 #sortFolder { color: var(--text) }
@@ -247,6 +294,10 @@ dialog input { font-size: 15px }
   .controls { gap: 1px }
 }
 @media (max-height: 680px) {
+  #duplicates { padding: 14px 20px }
+  button.preview { height: clamp(92px, 100vh - 417px, 145px) }
+  .duplicate-group { padding-top: 8px; gap: 6px }
+  #duplicates p, #duplicates .buttons, #duplicateFolder { margin-top: 7px }
   #sorter { padding: 14px 20px }
   #sorter p, #sorter .buttons, #sortFolder { margin: 7px 0 0 }
   #sortDuration { padding: 10px 0 }

@@ -20,7 +20,7 @@ from cyberdrop_dl.scrape_mapper import ScrapeMapper
 from cyberdrop_dl.url_objects import ScrapeItem
 
 import legacy  # Registers the additional sites with Cyberdrop-DL.
-from file_history import FileHistory, source_key
+from file_history import FileHistory, source_digest, source_key
 
 
 def catalog():
@@ -87,13 +87,23 @@ class Transfer:
         types = {"images": FileExt.IMAGE, "videos": FileExt.VIDEO, "audio": FileExt.AUDIO}
         return self.kind == "all" or ext in types[self.kind]
 
-    def album_files(self, files):
+    def album_files(self, files, history, root, stats):
+        seen = set()
         for file in files:
             ext = Path(file.name).suffix.lower() or ".mp4"
             if self.includes(ext):
-                size = str(file.size)
                 key = ("bunkr", "/f/" + file.slug)
-                self.sizes[key] = int(size) if size.isdecimal() else None
+                if key in seen:
+                    continue
+                seen.add(key)
+                size = int(file.size) if str(file.size).isdecimal() else None
+                # The album already provides the stable file slug, before any per-file API call.
+                saved = history.find(source_digest(root, *key), size)
+                if saved:
+                    self.existing.append(saved)
+                    stats.prev_completed += 1
+                    continue
+                self.sizes[key] = size
                 self.album_pending.add(key)
             yield file
         self.has_album = True
@@ -321,7 +331,7 @@ def run(job):
 
     def album_parser():
         parse = make_parser()
-        return lambda script: progress.album_files(parse(script))
+        return lambda script: progress.album_files(parse(script), history, root, manager.scrape_mapper.tui.files.stats)
 
     root = folder.resolve()
     start = Downloader.run
