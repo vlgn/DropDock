@@ -13,6 +13,7 @@ from cyberdrop_dl.crawlers import bunkr, redgifs
 from cyberdrop_dl.scrape_mapper import _best_match, get_crawlers_mapping
 
 from downloads import ENGINE
+from sorter import SortPlan
 import engine
 
 
@@ -34,6 +35,7 @@ class SitesTest(unittest.TestCase):
 
 class TestHost(BaseHTTPRequestHandler):
     def do_GET(self):
+        self.server.requests.append(self.path)
         data = b"\x89PNG\r\n\x1a\n" + bytes(2048)
         if self.path.startswith("/missing"):
             self.send_error(404)
@@ -53,6 +55,7 @@ class EngineTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), TestHost)
+        cls.server.requests = []
         cls.base = f"http://127.0.0.1:{cls.server.server_port}"
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
 
@@ -66,12 +69,15 @@ class EngineTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
         self.folder = self.work / "Загрузки"
+        self.history = self.work / "files.sqlite3"
+        self.server.requests.clear()
 
     def load(self, path, kind="all"):
-        job = dict(url=self.base + path, kind=kind, folder=str(self.folder))
-        response = subprocess.run(ENGINE, cwd=self.work, timeout=22, capture_output=True, text=True,
-                                  env={**os.environ, "CDL_APPDATA_FOLDER": str(self.work)},
-                                  input=json.dumps(job))
+        job = dict(url=self.base + path, kind=kind, folder=str(self.folder), history=str(self.history))
+        with tempfile.TemporaryDirectory(dir=self.work) as run:
+            response = subprocess.run(ENGINE, cwd=run, timeout=22, capture_output=True, text=True,
+                                      env={**os.environ, "CDL_APPDATA_FOLDER": run},
+                                      input=json.dumps(job))
         self.assertEqual(response.returncode, 0, response.stderr[-1500:])
         return json.loads(response.stdout.splitlines()[-1])
 
@@ -87,11 +93,13 @@ class EngineTest(unittest.TestCase):
         from bs4 import BeautifulSoup
         from yarl import URL
 
+        sizes = [("test.png", 2056), ("skip.mp4", 10000)]
+
         async def album(_, url):
             entries = [dict(id=i, name=name, original=None, extension="image", type="file",
                             slug=f"item{i}", size=size, timestamp="14:05:00 01/01/2026",
                             thumbnail="https://example.org/thumb.png")
-                       for i, (name, size) in enumerate([("test.png", 2056), ("skip.mp4", 10000)])]
+                       for i, (name, size) in enumerate(sizes)]
             return BeautifulSoup('<meta property="og:title" content="Example"><script>window.albumFiles = '
                                  + json.dumps(entries) + ';</script>', 'html.parser')
 
@@ -101,20 +109,33 @@ class EngineTest(unittest.TestCase):
         async def sign(_, src):
             return src
 
-        with (
-            patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work)),
-            patch.object(bunkr.BunkrCrawler, "_request_soup_lenient", album),
-            patch.object(bunkr.BunkrAPI, "download", lookup),
-            patch.object(bunkr.BunkrAPI, "sign", sign),
-            patch.object(engine, "emit") as emit,
-        ):
-            result = engine.run(dict(url="https://bunkr.cr/a/example", kind="images", folder=str(self.folder)))
+        def fetch(run):
+            with (
+                patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work / run)),
+                patch.object(bunkr.BunkrCrawler, "_request_soup_lenient", album),
+                patch.object(bunkr.BunkrAPI, "download", lookup),
+                patch.object(bunkr.BunkrAPI, "sign", sign),
+            ):
+                return engine.run(dict(url="https://bunkr.cr/a/example", kind="images", folder=str(self.folder),
+                                       history=str(self.history)))
+
+        with patch.object(engine, "emit") as emit:
+            result = fetch("first")
         self.assertEqual(result["status"], "done", result)
         self.assertEqual(result["size"], 2056)
         self.assertEqual(result["title"], "Example")
         events = [c.args[0] for c in emit.call_args_list if c.args[0].get("total")]
         self.assertTrue(events)
         self.assertTrue(all(e["total"] == 1 and e["total_bytes"] == 2056 for e in events), events[:2])
+        plan = SortPlan(self.folder, False)
+        plan.scan()
+        plan.move(history_path=self.history)
+        self.server.requests.clear()
+        self.assertEqual(fetch("again")["status"], "existing")
+        self.assertEqual(self.server.requests, [])
+        sizes[0] = ("test.png", 3000)
+        self.assertEqual(fetch("size-changed")["status"], "done")
+        self.assertEqual(len(self.server.requests), 1)
 
     def test_not_a_success(self):
         for path, kind in [("/unsupported", "all"), ("/image.png", "videos"), ("/missing.png", "images")]:
@@ -148,6 +169,71 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.load("/again.png")["status"], "done")
         self.assertEqual(self.load("/again.png")["status"], "existing")
         self.assertEqual(len(list(self.folder.rglob("*.png"))), 1)
+        self.assertEqual(self.server.requests, ["/again.png"])
+
+    def test_repeat_after_sort_and_delete(self):
+        url = "/a/lake.png?source=sensitive"
+        self.assertEqual(self.load(url)["status"], "done")
+        photos = self.folder / "Фото"
+        photos.mkdir()
+        (photos / "lake.png").write_bytes(b"other")
+        plan = SortPlan(self.folder, False)
+        plan.scan()
+        self.assertEqual(plan.move(history_path=self.history)["renamed"], 1)
+        moved = photos / "lake (1).png"
+        self.assertTrue(moved.is_file())
+        self.assertEqual(self.load(url)["status"], "existing")
+        self.assertEqual(len(self.server.requests), 1)
+        self.assertFalse((self.folder / "lake.png").exists())
+        self.assertNotIn(b"sensitive", self.history.read_bytes())
+        moved.unlink()
+        self.assertEqual(self.load(url)["status"], "done")
+        self.assertEqual(len(self.server.requests), 2)
+        self.assertEqual((photos / "lake.png").read_bytes(), b"other")
+        self.folder = self.work / "Другой каталог"
+        self.assertEqual(self.load(url)["status"], "done")
+        self.assertEqual(len(self.server.requests), 3)
+
+    def test_changed_files_and_distinct_sources(self):
+        self.assertEqual(self.load("/one/image.png")["status"], "done")
+        source = self.folder / "image.png"
+        source.write_bytes(b"X" * source.stat().st_size)
+        self.assertEqual(self.load("/one/image.png")["status"], "done")
+        self.assertEqual(self.load("/two/image.png")["status"], "done")
+        self.assertEqual(source.read_bytes(), b"X" * 2056)
+        self.assertEqual(len(list(self.folder.glob("*.png"))), 3)
+        self.assertEqual(self.load("/one/image.png")["status"], "existing")
+        self.assertEqual(self.load("/two/image.png")["status"], "existing")
+        self.assertEqual(len(self.server.requests), 3)
+
+    def test_changed_album_only_downloads_new_files(self):
+        names = ["first", "second"]
+
+        async def fake_json(_, url, **kwargs):
+            if url.path.endswith("/auth/temporary"):
+                return {"token": "test"}
+            gifs = [{"id": name, "createDate": 1670000000, "urls": {"hd": self.base + "/" + name + ".png",
+                     "sd": self.base + "/sd.png"}} for name in names]
+            return {"gifs": gifs if url.query["page"] == "1" else []}
+
+        def fetch(run):
+            with patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work / run)), \
+                    patch.object(redgifs.RedGifsCrawler, "request_json", fake_json):
+                return engine.run(dict(url="https://www.redgifs.com/users/example", kind="images",
+                                       folder=str(self.folder), history=str(self.history)))
+
+        self.assertEqual(fetch("initial")["count"], 2)
+        plan = SortPlan(self.folder, False)
+        plan.scan()
+        self.assertEqual(plan.move(history_path=self.history)["failed"], 0)
+        names.append("new")
+        self.server.requests.clear()
+        update = fetch("updated")
+        self.assertEqual(update["status"], "done", update)
+        self.assertEqual(update["count"], 1)
+        self.assertEqual(update["existing"], 2)
+        self.assertEqual(self.server.requests, ["/new.png"])
+        self.assertEqual(len(list(self.folder.rglob("*.png"))), 3)
 
     def test_legacy_pages(self):
         from bs4 import BeautifulSoup

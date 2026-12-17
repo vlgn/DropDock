@@ -6,19 +6,21 @@ import json
 import os
 import sys
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from pathlib import Path
 
 from cyberdrop_dl import aio
 from cyberdrop_dl.config import Config
 from cyberdrop_dl.constants import FileExt
 from cyberdrop_dl.crawlers import Registry, bunkr
+from cyberdrop_dl.downloader.http import Downloader
 from cyberdrop_dl.manager import Manager
 from cyberdrop_dl.models.validators import to_yarl_url
 from cyberdrop_dl.scrape_mapper import ScrapeMapper
 from cyberdrop_dl.url_objects import ScrapeItem
 
 import legacy  # Registers the additional sites with Cyberdrop-DL.
+from file_history import FileHistory, source_key
 
 
 def catalog():
@@ -44,7 +46,7 @@ async def private_permissions(path, mode):
     await asyncio.to_thread(path.chmod, mode & 0o700, follow_symlinks=False)
 
 
-def protect_partial_files(client, progress):
+def protect_partial_files(client, progress, history, root):
     # This run has its own database. An existing .part cannot be attributed to it.
     original = client.mark_incomplete
 
@@ -53,7 +55,8 @@ def protect_partial_files(client, progress):
             if progress.includes(item.ext.lower()):
                 progress.sizes.setdefault(progress.key(item), item.size)
             path = item.download_folder / item.filename
-            if os.path.lexists(str(path) + ".part") or path.is_symlink():
+            if (os.path.lexists(str(path) + ".part") or path.is_symlink()
+                    or history.conflict(path, source_key(root, item))):
                 for n in itertools.count(1):
                     other = path.with_name(f"{path.stem} ({n}){path.suffix}")
                     if not os.path.lexists(other) and not os.path.lexists(str(other) + ".part"):
@@ -72,6 +75,7 @@ class Transfer:
         self.title = None
         self.sizes = {}
         self.pending = {}
+        self.existing = []
         self.has_album = False
         self.last_bytes = 0
         self.changed_at = time.monotonic()
@@ -95,8 +99,16 @@ class Transfer:
             return "bunkr", item.referer.path
         return item.id
 
-    def track(self, client):
-        protect_partial_files(client, self)
+    def track(self, client, history, root):
+        protect_partial_files(client, self, history, root)
+        complete = client.mark_completed
+
+        async def mark_completed(item, domain):
+            await complete(item, domain)
+            if not item.is_segment and item.path:
+                history.record(source_key(root, item), item.path)
+
+        client.mark_completed = mark_completed
         original = client.download_file
 
         async def download_file(domain, item):
@@ -228,6 +240,11 @@ async def download(manager, url, progress):
             with suppress(asyncio.CancelledError):
                 await ticker
         outcome = result(manager, mapper.tui)
+        if progress.existing:
+            if outcome["status"] == "existing":
+                outcome["directory"] = os.path.commonpath([p.parent for p in progress.existing])
+            else:
+                outcome["existing"] = len(progress.existing)
         if progress.title:
             outcome["title"] = progress.title
         return outcome
@@ -274,13 +291,30 @@ def run(job):
         parse = make_parser()
         return lambda script: progress.album_files(parse(script))
 
-    with Manager(config=config)() as manager:
-        progress.track(manager.download_client)
+    root = folder.resolve()
+    start = Downloader.run
+
+    async def start_file(downloader, media_item, streams=None):
+        if not media_item.is_segment and progress.includes(media_item.ext.lower()):
+            key = progress.key(media_item)
+            known_size = media_item.size or progress.sizes.get(key)
+            saved = history.find(source_key(root, media_item), known_size)
+            if saved:
+                progress.existing.append(saved)
+                progress.sizes.pop(key, None)
+                downloader.tui.files.stats.prev_completed += 1
+                return False
+        return await start(downloader, media_item, streams)
+
+    with closing(FileHistory(job.get("history"))) as history, Manager(config=config)() as manager:
+        progress.track(manager.download_client, history, root)
+        Downloader.run = start_file
         bunkr._make_album_parser = album_parser
         ScrapeItem.setup_as = record_title
         try:
             return aio.run(download(manager, job["url"], progress))
         finally:
+            Downloader.run = start
             ScrapeItem.setup_as = setup
             bunkr._make_album_parser = make_parser
 

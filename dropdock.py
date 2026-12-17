@@ -187,7 +187,7 @@ class DropDock(QWebEngineView):
 
         def run():
             try:
-                result = plan.move(progress) if moving else plan.scan(progress)
+                result = plan.move(progress, self.queue.history_path) if moving else plan.scan(progress)
                 stage = "done" if moving else "preview"
                 if plan.cancel.is_set():
                     stage = "stopped" if moving else "cancelled"

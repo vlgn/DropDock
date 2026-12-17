@@ -208,6 +208,26 @@ class WindowTest(unittest.TestCase):
         self.mouse("#sortCancel")
         wait(lambda: self.app.sort_plan is None)
 
+    def test_repeat_after_sort(self):
+        url = self.base + "/sample.svg"
+        folder = Path(self.queue.state["folder"])
+        self.queue.add(url, "images")
+        wait(lambda: self.queue.jobs[0]["status"] == "done")
+        self.assertTrue(self.queue.history_path.exists())
+        self.click("#sortFiles")
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(folder)):
+            self.click("#sortFolder")
+            wait(lambda: self.js('$("#sorter").dataset.stage === "preview"'))
+        self.click("#sortApply")
+        wait(lambda: self.js('$("#sorter").dataset.stage === "done"'))
+        self.click("#sortCancel")
+        self.queue.action("clear", None)
+        self.queue.add(url, "all")
+        wait(lambda: self.js('!!$(".existing")'))
+        self.assertEqual(self.js('$(".existing .pill").textContent'), "Уже на диске")
+        self.assertEqual(list(folder.rglob("*.svg")), [folder / "Фото/sample.svg"])
+        self.assertEqual(Path(self.queue.jobs[0]["directory"]), folder / "Фото")
+
     def test_sort_cancel(self):
         folder = self.root / "Архив"
         folder.mkdir()

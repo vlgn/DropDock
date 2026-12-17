@@ -31,7 +31,13 @@ Paste one or more links with Ctrl+V or ⌘V, or drag them in from your browser. 
 - **Pause** holds the current job and the queue behind it. **Resume** continues in the same session. A long pause may cause the server to close the connection.
 - **Stop** interrupts a job. **Quit** stops active jobs and saves the queue. **Retry** may start a file over. Incomplete `.part` files can remain on disk.
 
-**Repeat downloads.** DropDock can skip a file if its expected path and size match. It may still contact the site. Moving or renaming files, including sorting them in DropDock, can cause a repeat download. Each job uses a separate downloader history.
+## Repeat downloads
+
+Starting with 1.1.1, DropDock remembers individual files in the download folder you chose. Paste the same album or profile link to check for new files. DropDock still contacts the site to read the listing. It skips recognized files that are still on disk and downloads new or missing items. The queue shows how many files were already on disk.
+
+**Sort files** updates this record even when it renames a file to avoid a conflict. Clearing the queue or restarting DropDock keeps the record. Select a different download folder to save another copy.
+
+DropDock checks the local file identity, size and modification time, plus the size reported by the site when available. Moving files outside DropDock, a site changing its links or sorting files before they were recorded can cause repeat downloads. If a site replaces content at the same address without reporting a different size, the change may go undetected. Files sorted before 1.1.1 have no automatic link to their original source.
 
 ## Sort local files
 
@@ -48,6 +54,8 @@ Folder names follow the selected language. Changing the language alone leaves yo
 For sites that require an account, choose your own Netscape-format cookies file under **Settings**. DropDock applies it to future jobs. Only include cookies for the sites you need. DropDock does not extract cookies from browsers. The interface has no API key or Real-Debrid settings.
 
 Full links, settings and the cookies file path are stored in `queue.json` in your user profile. The usual directories are `~/.local/state/dropdock` on Linux, `%LOCALAPPDATA%\DropDock` on Windows and `~/Library/Application Support/DropDock` on macOS. Remove sensitive links when you no longer need them. **Clear** removes history entries and leaves downloaded files on disk.
+
+The separate `files.sqlite3` index stores local file paths, file attributes and hashed source identifiers. To forget these records, quit DropDock and remove that index from the same directory.
 
 ## Engine and compatibility
 

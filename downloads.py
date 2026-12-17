@@ -69,6 +69,7 @@ def parse_links(text):
 class Queue:
     def __init__(self, path, default_folder, dispatch, publish):
         self.path = path
+        self.history_path = path.with_name("files.sqlite3")
         self.dispatch = dispatch
         self.publish = publish
         self.process = None
@@ -181,7 +182,7 @@ class Queue:
                 job.update(status="error", message="Не удалось запустить Cyberdrop-DL.")
                 self.dispatch(self.advance)
             else:
-                request = {**job, "cookies": self.state["cookies"]}
+                request = {**job, "cookies": self.state["cookies"], "history": str(self.history_path)}
                 threading.Thread(target=self.read, args=(self.process, request, work)).start()
         self.save()
 

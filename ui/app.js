@@ -253,6 +253,7 @@ function row(job) {
   if (live && job.phase && !job.total_bytes) detail(t("Общий размер уточняется"));
   if (running && job.speed) detail(bytes(job.speed) + t("/с"));
   if (live && job.failed) detail(isEnglish() ? job.failed + (job.failed === 1 ? " error" : " errors") : "Ошибок " + job.failed);
+  if (!live && job.existing) detail(isEnglish() ? job.existing + " already on disk" : "Уже на диске — " + job.existing);
   info.append(name,meta);
   if (live) {
     const text = paused ? t("На паузе") : t(phases[job.phase] || "Запускаю загрузку");

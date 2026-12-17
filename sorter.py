@@ -6,15 +6,16 @@ import json
 import math
 import os
 import shutil
-import stat
 import subprocess
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 from cyberdrop_dl.constants import FileExt
 
 from downloads import CHILD_FLAGS, ROOT
+from file_history import FileHistory, stamp
 
 PHOTOS = FileExt.IMAGE | {".heif", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raf", ".rw2", ".orf"}
 VIDEOS = (FileExt.VIDEO - {".mp2", ".swf", ".m4p"}) | {".3g2", ".asf", ".mxf", ".divx"}
@@ -65,13 +66,6 @@ def group_for(path, split):
     return GROUPS[0] if seconds <= 15 else GROUPS[1] if seconds <= 45 else GROUPS[2]
 
 
-def stamp(path):
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode):
-        raise OSError("Not a regular file")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
-
-
 def move_exclusive(source, folder, original):
     if source.resolve(strict=True) != source or stamp(source) != original:
         raise OSError("Source changed")
@@ -102,7 +96,7 @@ def move_exclusive(source, folder, original):
         if stamp(source) != original or stamp(target)[2] != original[2]:
             raise OSError("Source changed during move")
         source.unlink()
-        return number != 0
+        return target
 
 
 class SortPlan:
@@ -160,7 +154,11 @@ class SortPlan:
             self.moves.clear()
         return dict(counts=counts, failed=failed, unchanged=unchanged)
 
-    def move(self, progress=None):
+    def move(self, progress=None, history_path=None):
+        with closing(FileHistory(history_path)) as history:
+            return self._move(progress, history)
+
+    def _move(self, progress, history):
         counts = dict.fromkeys(self.groups, 0)
         failed = renamed = 0
         for index, (source, group, original) in enumerate(self.moves):
@@ -174,7 +172,9 @@ class SortPlan:
                 folder.mkdir(parents=True, exist_ok=True)
                 if folder.resolve(strict=True) != folder:
                     raise OSError("Destination redirected")
-                renamed += move_exclusive(source, folder, original)
+                target = move_exclusive(source, folder, original)
+                history.moved(source, original, target)
+                renamed += target.name != source.name
                 counts[group] += 1
             except OSError:
                 failed += 1
