@@ -8,7 +8,7 @@ umask 077
 mkdir -p "$dest/ui" "$data/applications"
 uv venv --allow-existing --python /usr/bin/python3 "$dest/.venv"
 uv pip sync --python "$dest/.venv/bin/python" requirements.txt
-install -m 644 downloads.py engine.py file_history.py legacy.py sorter.py LICENSE README.md README.ru.md requirements.txt "$dest/"
+install -m 644 downloads.py duplicates.py engine.py file_history.py legacy.py sorter.py LICENSE README.md README.ru.md requirements.txt "$dest/"
 install -m 755 dropdock.py "$dest/"
 install -m 644 ui/* "$dest/ui/"
 "$dest/.venv/bin/python" "$dest/engine.py" --sites >/dev/null

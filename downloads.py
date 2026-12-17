@@ -20,7 +20,7 @@ if os.name == "nt":
     PYTHON = PYTHON.with_name("python.exe")
 ENGINE = [PYTHON, "-E", "-s", "-B", ROOT / "engine.py"]
 CHILD_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-ACTIVE = {"waiting", "running", "paused"}
+ACTIVE = {"waiting", "running", "paused", "deferred"}
 TYPES = {"all", "images", "videos", "audio"}
 ALBUM_PATH = re.compile(r"^/(?:a|albums?|gallery|g)/[^/]+", re.I)
 
@@ -73,6 +73,7 @@ class Queue:
         self.dispatch = dispatch
         self.publish = publish
         self.process = None
+        self.deferred = {}  # Interrupted workers, newest resumes first.
         self.closed = False
         self.state = {"folder": str(default_folder), "cookies": "", "jobs": [], "theme": "dark", "language": "ru"}
         if path.exists():
@@ -127,6 +128,21 @@ class Queue:
     def find(self, key):
         return next((job for job in self.jobs if job["id"] == key), None)
 
+    def set_paused(self, pause):
+        if not self.process or self.process.poll() is not None:
+            return False
+        try:
+            if os.name == "nt":
+                worker = psutil.Process(self.process.pid)
+                worker.suspend() if pause else worker.resume()
+            else:
+                os.killpg(self.process.pid, signal.SIGSTOP if pause else signal.SIGCONT)
+        except (ProcessLookupError, psutil.NoSuchProcess):
+            return False
+        except (PermissionError, psutil.AccessDenied):
+            raise ValueError("Не удалось приостановить или продолжить загрузку.") from None
+        return True
+
     def action(self, action, key):
         job = self.find(key)
         if action == "clear":
@@ -135,23 +151,28 @@ class Queue:
             return
         elif ((action == "pause" and job["status"] == "running")
               or (action == "resume" and job["status"] == "paused")):
-            if not self.process or self.process.poll() is not None:
-                return
             pause = action == "pause"
-            try:
-                if os.name == "nt":
-                    worker = psutil.Process(self.process.pid)
-                    worker.suspend() if pause else worker.resume()
-                else:
-                    os.killpg(self.process.pid, signal.SIGSTOP if pause else signal.SIGCONT)
-            except (ProcessLookupError, psutil.NoSuchProcess):
+            if not self.set_paused(pause):
                 return
-            except (PermissionError, psutil.AccessDenied):
-                raise ValueError("Не удалось приостановить или продолжить загрузку.") from None
             job.update(status="paused" if pause else "running", speed=0)
+            job.pop("message", None)
+        elif action == "prioritize" and job["status"] in {"waiting", "deferred"}:
+            current = next((j for j in self.jobs if j["status"] in {"running", "paused"}), None)
+            if not current or not self.process:
+                return
+            paused = current["status"] == "paused"
+            if not paused and not self.set_paused(True):
+                return
+            self.deferred[current["id"]] = (self.process, paused)
+            current.update(status="deferred", speed=0)
+            self.process = None
+            self.advance(job)
+            return
         elif action == "stop" and job["status"] in ACTIVE:
             if job["status"] in {"running", "paused"}:
-                self.terminate()
+                self.terminate(self.process)
+            elif job["status"] == "deferred":
+                self.terminate(self.deferred.pop(key)[0])
             job["status"] = "stopped"
         elif action == "retry" and job["status"] not in ACTIVE:
             if any(j["status"] in ACTIVE and j["url"] == job["url"] and j["folder"] == job["folder"]
@@ -164,11 +185,24 @@ class Queue:
             self.jobs.remove(job)
         self.advance()
 
-    def advance(self):
+    def advance(self, preferred=None):
         if self.closed:
             return
-        job = next((j for j in self.jobs if j["status"] == "waiting"), None)
-        if not self.process and job:
+        job = preferred
+        if not job and self.deferred:
+            job = self.find(next(reversed(self.deferred)))
+        if not job:
+            job = next((j for j in self.jobs if j["status"] == "waiting"), None)
+        if not self.process and job and job["status"] == "deferred":
+            self.process, paused = self.deferred.pop(job["id"])
+            job["status"] = "paused"
+            if preferred or not paused:
+                try:
+                    if self.set_paused(False):
+                        job["status"] = "running"
+                except ValueError as exc:
+                    job["message"] = str(exc)
+        elif not self.process and job:
             job["status"] = "running"
             work = tempfile.TemporaryDirectory(prefix="dropdock-")
             try:
@@ -206,7 +240,7 @@ class Queue:
         if not result or process.returncode:
             result = dict(status="error", message="Загрузка прервалась. Проверьте ссылку и повторите.")
         if not self.closed:
-            self.dispatch(self.finished, request["id"], result)
+            self.dispatch(self.finished, request["id"], result, process)
 
     def progress(self, key, event):
         job = self.find(key)
@@ -214,30 +248,39 @@ class Queue:
             job.update(event)
             self.publish(self.state)
 
-    def finished(self, key, event):
-        self.process = None
+    def finished(self, key, event, process=None):
+        if process is self.process:
+            self.process = None
+        elif key in self.deferred and self.deferred[key][0] is process:
+            self.deferred.pop(key)
+        else:
+            return
         job = self.find(key)
-        if job and job["status"] in {"running", "paused"}:
+        if job and job["status"] in {"running", "paused", "deferred"}:
             job.update(event)
         self.advance()
 
-    def terminate(self):
-        if self.process and self.process.poll() is None:
+    @staticmethod
+    def terminate(process):
+        if process and process.poll() is None:
             try:
                 if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"],
+                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
                                    creationflags=CHILD_FLAGS, capture_output=True)
-                    if self.process.poll() is None:
-                        self.process.kill()
+                    if process.poll() is None:
+                        process.kill()
                 else:
-                    os.killpg(self.process.pid, signal.SIGTERM)
-                    os.killpg(self.process.pid, signal.SIGCONT)
+                    os.killpg(process.pid, signal.SIGTERM)
+                    os.killpg(process.pid, signal.SIGCONT)
             except ProcessLookupError:
                 pass
 
     def close(self):
         self.closed = True
-        self.terminate()
+        self.terminate(self.process)
+        for process, _ in self.deferred.values():
+            self.terminate(process)
+        self.deferred.clear()
         for job in self.jobs:
             if job["status"] in ACTIVE:
                 job["status"] = "stopped"

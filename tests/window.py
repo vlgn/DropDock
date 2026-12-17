@@ -1,6 +1,7 @@
 """Exercise the actual Qt window with a temporary queue and local HTTP server."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,9 @@ from PySide6.QtTest import QTest
 
 class LocalFiles(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/missing.svg" and not getattr(self.server, "restored", False):
+            self.send_error(404)
+            return
         data = (WEB / "logo.svg").read_bytes()
         if self.path == "/stream.svg":
             data *= 12000
@@ -91,6 +95,25 @@ class WindowTest(unittest.TestCase):
 
     def click(self, selector):
         self.js(f'document.querySelector({json.dumps(selector)}).click()')
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and (WEB.parent / ".venv/bin/python").is_file(),
+                         "Requires the Linux installation layout")
+    def test_legacy_linux_shortcut(self):
+        # Older GNOME shortcuts run the script with the system interpreter.
+        launcher = [sys._base_executable, "-S", str(WEB.parent / "dropdock.py")]
+        env = dict(os.environ, TMPDIR=str(self.root), XDG_STATE_HOME=str(self.root))
+        socket = self.root / f"dropdock-{os.getuid()}"
+        with subprocess.Popen(launcher, env=env, cwd=self.root, stderr=subprocess.PIPE, text=True) as app:
+            try:
+                wait(lambda: socket.exists() or app.poll() is not None)
+                if app.poll() is not None:
+                    self.fail(app.stderr.read())
+                again = subprocess.run(launcher, env=env, cwd=self.root, capture_output=True, timeout=15)
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertIsNone(app.poll())
+            finally:
+                if app.poll() is None:
+                    app.terminate()
 
     def pick_directory(self, button, destination):
         def choose_folder():
@@ -228,6 +251,55 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(list(folder.rglob("*.svg")), [folder / "Фото/sample.svg"])
         self.assertEqual(Path(self.queue.jobs[0]["directory"]), folder / "Фото")
 
+    def test_duplicates(self):
+        from PySide6.QtGui import QImage
+
+        self.app.resize(670, 510)
+        folder = self.root / "Отпуск"
+        nested = folder / "Вторая папка"
+        nested.mkdir(parents=True)
+        image = QImage(120, 80, QImage.Format_RGB32)
+        image.fill(Qt.blue)
+        for path in [folder / "исходник.png", nested / "копия.png"]:
+            image.setText("Description", path.name)
+            self.assertTrue(image.save(str(path)))
+        wait(lambda: self.js("innerWidth <= 670"))
+        self.mouse("#findDuplicates")
+        wait(lambda: self.js('$("#duplicates").open'))
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(folder)):
+            self.click("#duplicateFolder")
+            wait(lambda: self.js('$("#duplicateFolder span").textContent') == str(folder))
+        self.mouse("#duplicateStart")
+        wait(lambda: self.js('$$(".duplicate-file").length === 2'))
+        self.assertIn("Вторая папка", self.js('$("#duplicateResults").innerText'))
+        self.assertTrue(self.js('document.documentElement.scrollWidth <= innerWidth'))
+        with patch.object(QDesktopServices, "openUrl", return_value=True) as launch:
+            self.click(".duplicate-file")
+            wait(lambda: launch.called)
+            self.assertEqual(launch.call_args.args[0].toLocalFile(), str(folder))
+        self.click("#duplicates .close")
+        wait(lambda: not self.js('$("#duplicates").open'))
+        self.assertEqual(len(list(folder.rglob("*.png"))), 2)
+
+    def test_many_duplicate_results(self):
+        self.click("#findDuplicates")
+        files = [dict(id=i, path=f"Папка/{i}.jpg", size=1024) for i in range(1000)]
+        for width in (2, 1000):
+            groups = [dict(video=False, files=files[i:i+width]) for i in range(0, 1000, width)]
+            self.app.send("duplicateView", dict(checked=1000, groups=groups))
+            wait(lambda: self.js('$$(".duplicate-file").length > 0'))
+            self.assertLess(self.js('$$(".duplicate-file").length'), 1000)
+            for _ in range(20):
+                count = self.js('$$(".duplicate-file").length')
+                if count == 1000:
+                    break
+                self.js('($("#duplicateResults").scrollTop = $("#duplicateResults").scrollHeight)')
+                wait(lambda: self.js('$$(".duplicate-file").length') > count)
+            self.assertEqual(self.js('$$(".duplicate-file").length'), 1000)
+            self.assertEqual(self.js('$$(".duplicate-group").length'), len(groups))
+        self.click("#duplicateCancel")
+        wait(lambda: self.js('!$("#duplicates").open'))
+
     def test_sort_cancel(self):
         folder = self.root / "Архив"
         folder.mkdir()
@@ -311,15 +383,80 @@ class WindowTest(unittest.TestCase):
     def test_album_status(self):
         self.app.resize(670, 510)
         job = dict(url="https://bunkr.cr/a/example", id="1", status="running", kind="all",
-                   phase="preparing", total=715, count=0, size=0, total_bytes=9*1024**3, percent=0)
+                   phase="preparing", prepared=307, total=715, count=0, size=0, total_bytes=9*1024**3, percent=0)
         self.js(f'dock.render({json.dumps(dict(self.queue.state, jobs=[job]))})')
         self.assertTrue(self.js('!!$(".info .activity")'))
         self.assertIn("715", self.js('$(".info").innerText'))
         self.assertIn("9 ГБ", self.js('$(".info").innerText'))
         self.assertNotIn("Проверка", self.js('$("article").innerText'))
+        self.assertIn("307 из 715", self.js('$(".activity").innerText'))
+        self.assertAlmostEqual(self.js('$("progress").position'), 307/715)
+        self.assertNotIn("0%", self.js('$("article").innerText'))
         self.assertTrue(self.js('!!$(".running [title=Пауза]")'))
         self.assertTrue(self.js('$(".activity").getBoundingClientRect().bottom <= $("progress").getBoundingClientRect().top'))
         self.assertTrue(self.js('document.documentElement.scrollWidth <= innerWidth'))
+        self.js(f'dock.render({json.dumps(dict(self.queue.state, language="en", jobs=[job]))})')
+        self.assertIn("307 of 715", self.js('$(".activity").innerText'))
+        job.update(phase="receiving", prepared=None, current="test.jpg", count=7, size=96*1024**2, percent=1)
+        self.js(f'dock.render({json.dumps(dict(self.queue.state, jobs=[job]))})')
+        self.assertIn("7 из 715", self.js('$(".meta").innerText'))
+        self.assertIn("96 МБ из 9 ГБ", self.js('$(".meta").innerText'))
+        self.assertEqual(self.js('$(".pill").innerText'), "1%")
+        self.assertAlmostEqual(self.js('$("progress").position'), .01)
+        self.assertNotIn("307", self.js('$(".activity").innerText'))
+
+    def test_existing_album_files(self):
+        self.app.resize(670, 510)
+        job = dict(url="https://bunkr.cr/a/example", id="1", status="running", kind="all",
+                   phase="checking", total=898, count=13, existing=122, size=14788786,
+                   total_bytes=1900000000, percent=15)
+        for language, expected in [("ru", ["Проверяю файлы", "135 из 898", "Скачано 13", "Уже на диске 122"]),
+                                   ("en", ["Checking files", "135 of 898", "13 downloaded", "122 already on disk"])]:
+            self.js(f'dock.render({json.dumps(dict(self.queue.state, language=language, jobs=[job]))})')
+            for label in expected:
+                self.assertIn(label, self.js('$("article").innerText'))
+            self.assertEqual(self.js('$(".pill").innerText'), "15%")
+            self.assertTrue(self.js('document.documentElement.scrollWidth <= innerWidth'))
+
+    def test_missing_file_retry(self):
+        self.queue.add(self.base + "/missing.svg\n" + self.base + "/next.svg", "images")
+        wait(lambda: self.queue.jobs[-1]["status"] == "done")
+        self.assertIn("Не скачано 1", self.js('$(".error .meta").innerText'))
+        self.assertIn("Скачано 1", self.js('$(".done .meta").innerText'))
+        saved = json.loads(self.queue.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["jobs"][0]["failed"], 1)
+        self.server.restored = True
+        self.mouse(".error [data-action=retry]")
+        wait(lambda: self.js('$$("article.done").length === 2'))
+        self.assertNotIn("Не скачано", self.js('document.body.innerText'))
+
+    def test_partial_download_summary(self):
+        self.app.resize(670, 510)
+        job = dict(url="https://example.org/a/test", id="1", status="partial", kind="all",
+                   count=13, existing=122, failed=2, skipped=3, size=14788786,
+                   message="Файл или страница не найдены.")
+        for language, labels in [("ru", ["Скачано 13", "Уже на диске 122", "Не скачано 2", "Пропущено 3",
+                                         "Частично", "Файл или страница не найдены."]),
+                                 ("en", ["13 downloaded", "122 already on disk", "2 failed", "3 skipped",
+                                         "Partial", "File or page not found."])]:
+            self.js(f'dock.render({json.dumps(dict(self.queue.state, language=language, jobs=[job]))})')
+            for label in labels:
+                self.assertIn(label, self.js('$("article").innerText'))
+            self.assertTrue(self.js('!!$(".partial [data-action=retry]")'))
+            self.assertTrue(self.js('document.documentElement.scrollWidth <= innerWidth'))
+        job.update(status="error", count=0, size=0, existing=0, failed=0, skipped=0, link_errors=1)
+        self.js(f'dock.render({json.dumps(dict(self.queue.state, jobs=[job]))})')
+        self.assertIn("Недоступных ссылок 1", self.js('$(".meta").innerText'))
+        self.assertNotIn("Не скачано", self.js('$(".meta").innerText'))
+
+    def test_current_filename_without_hover_popup(self):
+        filename = "3024x4032_" + "a" * 70 + ".jpg"
+        job = dict(url="https://example.org/a/test", id="1", status="running", kind="images",
+                   phase="receiving", current=filename)
+        self.js(f'dock.render({json.dumps(dict(self.queue.state, jobs=[job]))})')
+        self.assertEqual(self.js('$(".activity .current").textContent'), filename)
+        self.assertFalse(self.js('!!$(".activity .current").closest("[title]")'))
+        self.assertTrue(self.js('!!$(".running [title=Пауза]")'))
 
     def test_pause_resume(self):
         self.queue.add(self.base + "/stream.svg", "images")
@@ -366,6 +503,58 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(self.queue.jobs[1]["status"], "waiting")
         self.assertEqual(self.queue.jobs[1]["url"], self.base + "/a/yz83")
 
+    def test_prioritize_and_resume(self):
+        self.queue.add("\n".join(self.base + url for url in ("/stream.svg", "/later.svg", "/first.svg")), "images")
+        original, later, selected = self.queue.jobs
+        wait(lambda: original.get("size", 0) > 0)
+        worker = self.queue.process
+        self.assertTrue(self.js('!!$(".waiting [data-action=prioritize]")'))
+        self.click(".waiting:last-child [data-action=prioritize]")
+        wait(lambda: selected["status"] == "running")
+        self.assertEqual(original["status"], "deferred")
+        self.assertEqual(later["status"], "waiting")
+        self.assertEqual(self.js('$("article .name").innerText'), "first.svg")
+        self.assertIsNone(worker.poll())
+        wait(lambda: selected["status"] == "done" and original["status"] == "running")
+        self.assertIs(self.queue.process, worker)
+        self.assertEqual(later["status"], "waiting")
+        wait(lambda: later["status"] == "done")
+        self.assertEqual(original["status"], "done")
+        self.assertEqual((Path(original["directory"]) / "stream.svg").read_bytes(),
+                         (WEB / "logo.svg").read_bytes() * 12000)
+
+    def test_priority_error_stop_and_manual_pause(self):
+        self.queue.add("\n".join(self.base + url for url in ("/slow.svg", "/missing.svg", "/slow2.svg")), "images")
+        original, missing, selected = self.queue.jobs
+        worker = self.queue.process
+        self.queue.action("prioritize", missing["id"])
+        self.assertEqual(missing["status"], "running")
+        wait(lambda: missing["status"] == "error" and original["status"] == "running")
+        self.assertIs(self.queue.process, worker)
+        self.queue.action("pause", original["id"])
+        self.queue.action("prioritize", selected["id"])
+        self.assertEqual(selected["status"], "running")
+        self.queue.action("stop", selected["id"])
+        wait(lambda: original["status"] == "paused")
+        self.assertIs(self.queue.process, worker)
+        self.queue.action("resume", original["id"])
+        self.assertEqual(original["status"], "running")
+
+    def test_switch_back_and_stop_interrupted(self):
+        self.queue.add("\n".join(self.base + url for url in ("/slow.svg", "/slow2.svg", "/slow3.svg")), "images")
+        a, b, c = self.queue.jobs
+        worker = self.queue.process
+        for target in (b, c, a):
+            self.queue.action("prioritize", target["id"])
+            self.assertEqual(target["status"], "running")
+        self.assertIs(self.queue.process, worker)
+        self.queue.action("stop", b["id"])
+        self.assertIsNone(worker.poll())
+        self.queue.action("stop", a["id"])
+        wait(lambda: c["status"] == "running")
+        self.assertEqual(b["status"], "stopped")
+        self.assertFalse(self.queue.deferred)
+
     def test_stop_paused(self):
         self.queue.add(self.base + "/slow.svg\n" + self.base + "/next.svg", "all")
         job = self.queue.jobs[0]
@@ -385,8 +574,9 @@ class WindowTest(unittest.TestCase):
         wait(lambda: self.js('document.documentElement.dataset.theme') == "light")
         self.assertEqual(json.loads(self.queue.path.read_text(encoding="utf-8"))["theme"], "light")
         self.mouse("#kindButton")
+        wait(lambda: self.js('!$("#kindMenu").hidden'))
         self.mouse('[data-kind="videos"]')
-        self.assertEqual(self.js('$("#kind").textContent'), "Только видео")
+        wait(lambda: self.js('$("#kind").textContent') == "Только видео")
         self.click("#theme")
         wait(lambda: self.js('document.documentElement.dataset.theme') == "dark")
         self.assertEqual(self.js('$("#kind").textContent'), "Только видео")
@@ -398,6 +588,7 @@ class WindowTest(unittest.TestCase):
         wait(lambda: self.js('$("#kindMenu").hidden'))
         self.assertEqual(self.js('$("#kind").textContent'), "Только видео")
         self.mouse("#kindButton")
+        wait(lambda: self.js('!$("#kindMenu").hidden'))
         self.click('[data-kind="images"]')
         destination = self.root / "Отдельная папка"
         destination.mkdir()

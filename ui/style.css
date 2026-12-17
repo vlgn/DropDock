@@ -56,7 +56,7 @@ svg { width: 19px; height: 19px; flex-shrink: 0 }
 header { height: 60px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--line) }
 header strong { margin-right: auto; font-size: 20px; font-weight: 800; letter-spacing: -.5px }
 header button { font-size: 14px; color: var(--secondary) }
-#open, #sortFiles { padding: 8px 11px }
+#open, #sortFiles, #findDuplicates { padding: 8px 11px }
 header button:hover { color: var(--blue); background: var(--tint) }
 main { width: min(94%, 1050px); margin: clamp(24px, 4.7vh, 46px) auto }
 .compose {
@@ -146,8 +146,8 @@ article {
 .activity { display: flex; gap: 8px; align-items: baseline; margin-top: 9px; color: var(--secondary); font-size: 14px; flex-wrap: wrap }
 .activity strong { color: var(--blue); font-weight: 600 }
 .activity .current { flex: 1; min-width: 60px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.paused .activity strong, .paused .pill { color: var(--secondary) }
-.paused progress::-webkit-progress-value { background: var(--dim) }
+:is(.paused,.deferred) .activity strong, :is(.paused,.deferred) .pill { color: var(--secondary) }
+:is(.paused,.deferred) progress::-webkit-progress-value { background: var(--dim) }
 .controls :is([data-action=resume],[data-action=pause]) { color: var(--blue); background: var(--tint) }
 .controls :is([data-action=resume],[data-action=pause]):hover { box-shadow: inset 0 0 0 1px var(--blue) }
 .pill:empty { display: none }
@@ -163,6 +163,8 @@ article {
 .running .pill,.running .type { color: var(--blue) }
 .icon { width: 34px; height: 34px; justify-content: center; color: var(--dim) }
 .controls { gap: 3px }
+.controls [data-action=prioritize] { width: auto; padding: 0 9px; background: var(--tint); color: var(--blue); font-size: 14px; white-space: nowrap }
+.controls [data-action=prioritize]:hover { color: var(--text) }
 progress { display: block; height: 5px; width: 100%; margin-top: 12px; appearance: none; border-radius: 9px; overflow: hidden; background: var(--soft) }
 progress::-webkit-progress-bar { background-color: var(--soft) }
 progress::-webkit-progress-value { background: #4174fb; border-radius: 9px; transition: width .32s }
@@ -195,6 +197,20 @@ dialog input { font-size: 15px }
 #exitConfirm button { justify-content: center; height: 42px; min-width: 108px; border-radius: 11px }
 #leave { color: var(--danger); background: color-mix(in srgb, currentColor 10%, transparent) }
 #leave:hover { background: color-mix(in srgb, currentColor 18%, transparent) }
+#duplicates { width: min(680px, 94%); max-height: calc(100vh - 26px) }
+#duplicateFolder { color: var(--text) }
+#duplicateFolder:disabled { opacity: .6; pointer-events: none }
+#duplicateFolder i, .duplicate-group strong { color: var(--blue) }
+#duplicateStatus:not(:empty) { margin-top: 16px; font-size: 15px; font-weight: 650 }
+#duplicateResults { overflow: auto; max-height: clamp(120px, 100vh - 350px, 410px) }
+.duplicate-group { background: var(--field); border: 1px solid var(--line); padding: 10px; border-radius: 12px; margin-top: 12px }
+.duplicate-group strong { display: flex; align-items: center; gap: 8px; padding: 4px 8px 7px; font-size: 14px }
+.duplicate-file { width: 100%; padding: 9px 8px; text-align: left; font-size: 14px; font-weight: 500; gap: 12px }
+.duplicate-file span { overflow-wrap: anywhere; flex: 1 }
+.duplicate-file small { color: var(--dim); font-size: 14px; white-space: nowrap }
+.duplicate-file:hover { background: var(--tint) }
+#duplicateNote { color: var(--danger) }
+#duplicates .buttons { margin-top: 12px }
 #sorter { width: min(530px, 94%); max-height: calc(100vh - 26px) }
 #sorter button:disabled { opacity: .52; pointer-events: none }
 #sortFolder { color: var(--text) }
@@ -219,6 +235,8 @@ dialog input { font-size: 15px }
 #drop { inset: 14px; background: var(--surface); color: var(--blue); display: grid; place-content: center; border: 2px dashed #7199fa; border-radius: 19px; font-size: 22px; font-weight: 600 }
 #toast { left: 50%; transform: translateX(-50%); bottom: 24px; padding: 13px 22px; background: #182743; color: white; border-radius: 12px; box-shadow: 0 4px 16px #2744761f; width: max-content; max-width: 88% }
 @media (max-width: 850px) {
+  #open span, .controls [data-action=prioritize] span { display: none }
+  #open, #sortFiles, #findDuplicates { padding: 8px }
   .compose { padding: 24px 21px 14px; background-position: left calc(100% + 80px) top, left top }
   form { gap: 9px }
   .field { gap: 8px; padding-left: 12px }

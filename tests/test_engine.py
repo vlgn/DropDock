@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import subprocess
@@ -6,10 +7,12 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cyberdrop_dl import appdata
 from cyberdrop_dl.crawlers import bunkr, redgifs
+from cyberdrop_dl.exceptions import ScrapeError
+from cyberdrop_dl.network.downloads import DownloadClient
 from cyberdrop_dl.scrape_mapper import _best_match, get_crawlers_mapping
 
 from downloads import ENGINE
@@ -104,6 +107,8 @@ class EngineTest(unittest.TestCase):
                                  + json.dumps(entries) + ';</script>', 'html.parser')
 
         async def lookup(_, file_id):
+            if file_id == 2:
+                raise ScrapeError(404)
             return bunkr.FileDownload(src=URL(self.base + ("/test.png" if file_id == 0 else "/skip.mp4")))
 
         async def sign(_, src):
@@ -124,6 +129,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(result["status"], "done", result)
         self.assertEqual(result["size"], 2056)
         self.assertEqual(result["title"], "Example")
+        self.assertEqual((result["skipped"], result["failed"]), (1, 0))
         events = [c.args[0] for c in emit.call_args_list if c.args[0].get("total")]
         self.assertTrue(events)
         self.assertTrue(all(e["total"] == 1 and e["total_bytes"] == 2056 for e in events), events[:2])
@@ -133,9 +139,61 @@ class EngineTest(unittest.TestCase):
         self.server.requests.clear()
         self.assertEqual(fetch("again")["status"], "existing")
         self.assertEqual(self.server.requests, [])
+        sizes.append(("missing.png", 1024))
+        missing = fetch("no-link")
+        self.assertEqual((missing["status"], missing["existing"], missing["failed"], missing["link_errors"]),
+                         ("partial", 1, 1, 0))
+        sizes.pop()
         sizes[0] = ("test.png", 3000)
         self.assertEqual(fetch("size-changed")["status"], "done")
         self.assertEqual(len(self.server.requests), 1)
+
+    def test_bunkr_preparation_while_first_file_waits(self):
+        from bs4 import BeautifulSoup
+        from yarl import URL
+
+        entries = [dict(id=i, name=f"{i}.png", original=None, extension="image", type="file",
+                        slug=f"item{i}", size=2056, timestamp="14:05:00 01/01/2026",
+                        thumbnail="https://example.org/thumb.png") for i in range(2)]
+        first_request = asyncio.Event()
+        snapshots = []
+
+        async def album(_, url):
+            return BeautifulSoup('<meta property="og:title" content="Example"><script>window.albumFiles = '
+                                 + json.dumps(entries) + ';</script>', 'html.parser')
+
+        async def lookup(_, file_id):
+            if file_id == 1:
+                await asyncio.wait_for(first_request.wait(), 5)
+            return bunkr.FileDownload(src=URL(self.base + f"/{file_id}.png"))
+
+        async def report(progress, mapper):
+            while not progress.pending:
+                await asyncio.sleep(.01)
+            snapshots.append(progress.snapshot(mapper))
+            progress.changed_at -= 8
+            snapshots.append(progress.snapshot(mapper))
+            first_request.set()
+
+        async def sign(_, src):
+            await asyncio.wait_for(first_request.wait(), 5)
+            return src
+
+        with (
+            patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work)),
+            patch.object(bunkr.BunkrCrawler, "_request_soup_lenient", album),
+            patch.object(bunkr.BunkrAPI, "download", lookup),
+            patch.object(bunkr.BunkrAPI, "sign", sign),
+            patch.object(engine.Transfer, "report", report),
+        ):
+            result = engine.run(dict(url="https://bunkr.cr/a/example", kind="all", folder=str(self.folder)))
+        self.assertEqual(result["count"], 2, result)
+        preparing, waiting = snapshots
+        self.assertEqual(preparing["phase"], "preparing")
+        self.assertEqual((preparing["prepared"], preparing["total"], preparing["count"]), (1, 2, 0))
+        self.assertEqual((preparing["current"], preparing["idle"]), ("", 0))
+        self.assertEqual(waiting["phase"], "request")
+        self.assertGreaterEqual(waiting["idle"], 8)
 
     def test_not_a_success(self):
         for path, kind in [("/unsupported", "all"), ("/image.png", "videos"), ("/missing.png", "images")]:
@@ -144,6 +202,63 @@ class EngineTest(unittest.TestCase):
                 self.assertEqual(result["status"], "error", result)
                 self.assertTrue(result["message"])
         self.assertFalse(list(self.folder.rglob("*.png")))
+
+    def load_profile(self, names, run):
+        async def profile(_, url, **kwargs):
+            if url.path.endswith("/auth/temporary"):
+                return {"token": "test"}
+            gifs = [{"id": name, "createDate": 1670000000, "urls": {"hd": self.base + "/" + name + ".png",
+                     "sd": self.base + "/sd.png"}} for name in names]
+            return {"gifs": gifs if url.query["page"] == "1" else []}
+
+        with patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work / run)), \
+                patch.object(redgifs.RedGifsCrawler, "request_json", profile):
+            return engine.run(dict(url="https://www.redgifs.com/users/example", kind="images",
+                                   folder=str(self.folder), history=str(self.history)))
+
+    def test_partial_album_and_retry(self):
+        names = ["first", "missing1", "missing2", "last"]
+
+        first = self.load_profile(names, "first")
+        self.assertEqual((first["status"], first["count"]), ("partial", 2), first)
+        self.assertEqual(first["failed"], 2)
+        self.assertEqual(first["message"], "Файл или страница не найдены.")
+        self.assertCountEqual(self.server.requests, ["/" + name + ".png" for name in names])
+        self.server.requests.clear()
+        retry = self.load_profile(names, "retry")
+        self.assertCountEqual(self.server.requests, ["/missing1.png", "/missing2.png"])
+        self.assertEqual((retry["status"], retry["count"], retry["existing"], retry["failed"]),
+                         ("partial", 0, 2, 2))
+        self.assertEqual(retry["size"], 0)
+
+    def test_download_timeout_retries_only_once(self):
+        attempts = []
+        download = DownloadClient.download_file
+
+        async def intermittent(client, domain, item):
+            attempts.append(item.attempts)
+            if item.attempts == 1 or item.url.path == "/offline.png":
+                raise TimeoutError
+            return await download(client, domain, item)
+
+        with patch.object(DownloadClient, "download_file", intermittent):
+            for name, status in [("flaky", "done"), ("offline", "error")]:
+                with patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work / name)):
+                    outcome = engine.run(dict(url=self.base + "/" + name + ".png", kind="all", folder=str(self.folder)))
+                self.assertEqual(outcome["status"], status, outcome)
+                self.assertEqual(attempts, [1, 2])
+                attempts.clear()
+        self.assertEqual(outcome["failed"], 1)
+        self.assertIn("сайт", outcome["message"].lower())
+
+    def test_page_failure_is_not_a_file_count(self):
+        async def missing(_, url):
+            raise ScrapeError(404)
+
+        with patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work)), \
+                patch.object(bunkr.BunkrCrawler, "_request_soup_lenient", missing):
+            outcome = engine.run(dict(url="https://bunkr.cr/a/example", kind="all", folder=str(self.folder)))
+        self.assertEqual((outcome["status"], outcome["failed"], outcome["link_errors"]), ("error", 0, 1))
 
     def test_redgifs_profile(self):
         async def fake_json(_, url, **kwargs):
@@ -170,6 +285,32 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.load("/again.png")["status"], "existing")
         self.assertEqual(len(list(self.folder.rglob("*.png"))), 1)
         self.assertEqual(self.server.requests, ["/again.png"])
+
+    def test_existing_files_are_progress_even_without_new_bytes(self):
+        progress = engine.Transfer("all")
+        progress.sizes = {n: 1024 for n in range(898)}
+        progress.has_album = True
+        progress.pending[897] = Mock(filename="next.png", size=1024, attempts=1)
+        mapper = Mock()
+        mapper.tui.files.stats = Mock(completed=13, failed=0, skipped=0)
+        mapper.tui.scrape_errors = []
+        mapper.tui.downloads.__json__ = lambda: []
+        mapper.tui.downloads.bytes_downloaded = 13 * 1024
+        mapper.tui.status.__json__ = lambda: {"messages": []}
+        progress.snapshot(mapper)
+        progress.changed_at -= 316
+        for key in range(122):
+            progress.sizes.pop(key)
+            progress.existing.append(self.folder / f"{key}.png")
+        event = progress.snapshot(mapper)
+        self.assertEqual((event["total"], event["count"]), (898, 13))
+        self.assertEqual((event["existing"], event["percent"]), (122, 15))
+        self.assertEqual(event["total_bytes"], 776 * 1024)
+        self.assertEqual((event["phase"], event["idle"]), ("checking", 0))
+        progress.changed_at -= 8
+        waiting = progress.snapshot(mapper)
+        self.assertEqual(waiting["phase"], "request")
+        self.assertGreaterEqual(waiting["idle"], 8)
 
     def test_repeat_after_sort_and_delete(self):
         url = "/a/lake.png?source=sensitive"
@@ -209,31 +350,25 @@ class EngineTest(unittest.TestCase):
     def test_changed_album_only_downloads_new_files(self):
         names = ["first", "second"]
 
-        async def fake_json(_, url, **kwargs):
-            if url.path.endswith("/auth/temporary"):
-                return {"token": "test"}
-            gifs = [{"id": name, "createDate": 1670000000, "urls": {"hd": self.base + "/" + name + ".png",
-                     "sd": self.base + "/sd.png"}} for name in names]
-            return {"gifs": gifs if url.query["page"] == "1" else []}
-
-        def fetch(run):
-            with patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work / run)), \
-                    patch.object(redgifs.RedGifsCrawler, "request_json", fake_json):
-                return engine.run(dict(url="https://www.redgifs.com/users/example", kind="images",
-                                       folder=str(self.folder), history=str(self.history)))
-
-        self.assertEqual(fetch("initial")["count"], 2)
+        self.assertEqual(self.load_profile(names, "initial")["count"], 2)
         plan = SortPlan(self.folder, False)
         plan.scan()
         self.assertEqual(plan.move(history_path=self.history)["failed"], 0)
         names.append("new")
         self.server.requests.clear()
-        update = fetch("updated")
+        update = self.load_profile(names, "updated")
         self.assertEqual(update["status"], "done", update)
         self.assertEqual(update["count"], 1)
         self.assertEqual(update["existing"], 2)
         self.assertEqual(self.server.requests, ["/new.png"])
         self.assertEqual(len(list(self.folder.rglob("*.png"))), 3)
+        # A file saved before DropDock kept its own history is recognized by the downloader.
+        new = next(self.folder.rglob("new.png"))
+        new.with_name("old.png").write_bytes(new.read_bytes())
+        names.extend(["old", "latest"])
+        mixed = self.load_profile(names, "legacy")
+        self.assertEqual((mixed["count"], mixed["existing"]), (1, 4))
+        self.assertEqual(len(list(self.folder.rglob("*.png"))), 5)
 
     def test_legacy_pages(self):
         from bs4 import BeautifulSoup

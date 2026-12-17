@@ -14,6 +14,7 @@ const glyphs = {
   paste: "M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9z",
   download: "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
   sort: "M3 5h12M3 11h8M3 17h4M17 9v12m-4-4 4 4 4-4",
+  copies: "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1",
   folder: "M3 19V5c0-1 .6-1.6 1.6-1.6H10l2.4 3H20c1 0 1.6.6 1.6 1.6v11c0 1-.6 1.6-1.6 1.6H4.6C3.6 20.6 3 20 3 19ZM3 10h18",
   right: "m9 6 6 6-6 6", chevron: "m6 9 6 6 6-6", x: "M6 6l12 12M6 18 18 6",
   filter: "M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
@@ -205,9 +206,10 @@ $("input").oninput = searchSites;
 searchSites();
 
 const labels = {running:"Загружается",waiting:"В очереди",done:"Готово",existing:"Уже на диске",error:"Ошибка",partial:"Частично",stopped:"Остановлено"};
-const category = {running:"active",paused:"active",waiting:"active",done:"done",existing:"done",error:"error",partial:"error",stopped:"stopped"};
+const category = {running:"active",paused:"active",deferred:"active",waiting:"active",done:"done",existing:"done",error:"error",partial:"error",stopped:"stopped"};
 const phases = {
   search:"Ищу файлы по ссылке", preparing:"Готовлю файлы к скачиванию", request:"Запрашиваю файл",
+  checking:"Проверяю файлы",
   waiting:"Жду данные от сайта", receiving:"Скачиваю", retry:"Повторяю запрос",
   merging:"Объединяю видео и звук", finishing:"Завершаю загрузку"
 };
@@ -243,33 +245,38 @@ function row(job) {
   const meta = ui("div","meta");
   const detail = text => meta.append(ui("span","",text));
   detail(domain);
-  const running = job.status === "running", paused = job.status === "paused";
+  const running = job.status === "running", paused = job.status === "paused" || job.status === "deferred";
   const live = running || paused, active = category[job.status] === "active";
-  if (live && job.total > 1) detail(job.count + t(" из ") + job.total);
+  const preparing = running && job.phase === "preparing" && job.prepared != null;
+  const breakdown = job.status !== "existing" && (job.existing || job.failed);
+  if (job.count != null && (breakdown || ["done","partial","error"].includes(job.status))) {
+    detail(isEnglish() ? job.count + " downloaded" : "Скачано " + job.count);
+    if (job.existing) detail(isEnglish() ? job.existing + " already on disk" : "Уже на диске " + job.existing);
+  } else if (live && job.total > 1 && !preparing) detail(job.count + t(" из ") + job.total);
   else if (job.count > 1) detail(isEnglish() ? job.count + " files" : "Файлов " + job.count);
   else if (!live && !job.size) detail(t(modes[job.kind]));
-  if (live && job.total_bytes) detail(bytes(job.size || 0) + t(" из ") + bytes(job.total_bytes));
+  if (job.failed) detail(isEnglish() ? job.failed + " failed" : "Не скачано " + job.failed);
+  if (job.skipped) detail(isEnglish() ? job.skipped + " skipped" : "Пропущено " + job.skipped);
+  if (job.link_errors) detail(isEnglish() ? job.link_errors + (job.link_errors === 1 ? " link error" : " link errors") : "Недоступных ссылок " + job.link_errors);
+  if (preparing && job.total_bytes) detail(bytes(job.total_bytes));
+  else if (live && job.total_bytes) detail(bytes(job.size || 0) + t(" из ") + bytes(job.total_bytes));
   else if (job.size) detail(bytes(job.size));
   if (live && job.phase && !job.total_bytes) detail(t("Общий размер уточняется"));
   if (running && job.speed) detail(bytes(job.speed) + t("/с"));
-  if (live && job.failed) detail(isEnglish() ? job.failed + (job.failed === 1 ? " error" : " errors") : "Ошибок " + job.failed);
-  if (!live && job.existing) detail(isEnglish() ? job.existing + " already on disk" : "Уже на диске — " + job.existing);
   info.append(name,meta);
   if (live) {
-    const text = paused ? t("На паузе") : t(phases[job.phase] || "Запускаю загрузку");
+    const text = job.status === "deferred" ? t("Временно на паузе") : paused ? t("На паузе") : t(phases[job.phase] || "Запускаю загрузку");
     const activity = ui("div","activity");
     activity.append(ui("strong","",text));
-    if (job.current) {
-      const current = ui("span","current",job.current);
-      current.title = job.current;
-      activity.append(current);
-    }
+    if (preparing) activity.append(ui("span","", job.prepared + t(" из ") + job.total));
+    else if (breakdown && job.total) activity.append(ui("span","", (job.count + (job.existing || 0) + (job.failed || 0)) + t(" из ") + job.total));
+    if (job.current) activity.append(ui("span","current",job.current));
     if (running && job.parallel > 1) activity.append(ui("span","", isEnglish() ? "+" + (job.parallel-1) + " more" : "+ ещё " + (job.parallel-1)));
     if (running && job.idle) activity.append(ui("span","",job.idle + t(" с без данных")));
-    const busy = running && !job.total_bytes && !job.percent;
+    const busy = running && !preparing && !job.total_bytes && !job.percent;
     const bar = ui("progress",busy ? "busy" : "");
-    bar.max = 100;
-    bar.value = busy ? 25 : job.percent || 0;
+    bar.max = preparing ? job.total : 100;
+    bar.value = preparing ? job.prepared : busy ? 25 : job.percent || 0;
     bar.setAttribute("aria-label", text);
     if (busy) bar.setAttribute("aria-valuetext", text);
     info.append(activity,bar);
@@ -278,7 +285,7 @@ function row(job) {
   const status = ui("div","pill");
   if (["done","error"].includes(category[job.status])) status.append(icon(category[job.status]));
   if (!live) status.append(t(labels[job.status]));
-  else if (job.total_bytes || job.total > 1 || job.percent) status.append((job.percent || 0) + "%");
+  else if (!preparing && (job.total_bytes || job.total > 1 || job.percent)) status.append((job.percent || 0) + "%");
   const controls = ui("div","controls");
   function control(symbol, action, label) {
     const btn = ui("button","icon");
@@ -286,12 +293,14 @@ function row(job) {
     btn.title = label;
     btn.setAttribute("aria-label",label);
     btn.append(icon(symbol));
+    if (action === "prioritize" && job.status === "waiting") btn.append(ui("span","",label));
     btn.onclick = () => send(action, {id: job.id});
     controls.append(btn);
   }
   if (job.directory || live) control("folder","open",t("Открыть папку загрузки"));
   if (running) control("pause","pause",t("Пауза"));
-  if (paused) control("resume","resume",t("Продолжить"));
+  if (job.status === "paused") control("resume","resume",t("Продолжить"));
+  if (job.status === "waiting" || job.status === "deferred") control("resume","prioritize",t("Скачать сейчас"));
   if (active) control("stop","stop",t("Остановить"));
   else {
     if (category[job.status] !== "done") control("retry","retry",t("Повторить"));
@@ -329,7 +338,9 @@ function render(next) {
     btn.querySelector("span").textContent = count || (f === "all" ? "0" : "");
   }
   const visible = jobs.filter(j => show(j,filter));
-  const ordered = [...visible.filter(j => show(j,"active")), ...visible.filter(j => !show(j,"active")).reverse()];
+  const ordered = [...visible.filter(j => j.status === "running" || j.status === "paused"),
+    ...visible.filter(j => j.status === "deferred"), ...visible.filter(j => j.status === "waiting"),
+    ...visible.filter(j => !show(j,"active")).reverse()];
   const list = $("#list");
   for (const [index,job] of ordered.entries()) {
     const old = list.children[index];
@@ -345,6 +356,77 @@ function render(next) {
   $("#empty h2").textContent = {all:t("Очередь пуста"),active:t("Нет активных загрузок"),done:t("Нет готовых загрузок"),error:t("Ошибок нет")}[filter];
   $("#empty p").hidden = filter !== "all";
 }
+const duplicates = $("#duplicates"), duplicateFolder = $("#duplicateFolder"), duplicateStart = $("#duplicateStart");
+$("#findDuplicates").onclick = () => {
+  duplicateView({folder:state.folder});
+  duplicates.showModal();
+};
+duplicates.onclose = () => {
+  $("#duplicateResults").onscroll = null;
+  $("#duplicateResults").replaceChildren();
+  send("duplicate_close");
+};
+duplicateFolder.onclick = () => send("duplicate_folder");
+duplicateStart.onclick = () => send("duplicate_scan");
+
+function duplicateView({folder, busy, index, total, groups, checked, failed, error}) {
+  const status = $("#duplicateStatus"), bar = $("#duplicateBar"), results = $("#duplicateResults");
+  const note = $("#duplicateNote");
+  if (index != null) {
+    bar.max = total;
+    bar.value = index;
+    status.textContent = t("Сравниваю файлы…") + " " + index + t(" из ") + total;
+    return;
+  }
+  note.hidden = !error && !failed;
+  if (error) {
+    note.textContent = t(error);
+    return;
+  }
+  if (folder) $("#duplicateFolder span").textContent = folder;
+  duplicateFolder.disabled = Boolean(busy);
+  duplicateStart.hidden = Boolean(busy);
+  duplicateStart.textContent = t(groups ? "Проверить снова" : "Найти дубликаты");
+  $("#duplicateCancel").textContent = t(busy ? "Остановить поиск" : "Закрыть");
+  bar.hidden = !busy;
+  bar.value = 0;
+  results.onscroll = null;
+  results.replaceChildren();
+  status.textContent = busy ? t("Сравниваю файлы…") : "";
+  if (!groups) return;
+  const copies = groups.reduce((count, group) => count + group.files.length - 1, 0);
+  const summary = groups.length ? (isEnglish() ? "Groups " + groups.length + " · Extra copies " + copies :
+    "Групп " + groups.length + " · Лишних копий " + copies) : t("Дубликатов не найдено");
+  status.textContent = summary + (isEnglish() ? " · Checked " : " · Проверено ") + checked;
+  if (failed) note.textContent = (isEnglish() ? "Unreadable items " : "Не удалось прочитать — ") + failed;
+  let i = 0, offset = 0, group;
+  function showMore() {
+    for (let n = 0; i < groups.length && n < 80; n++) {
+      const {video, files} = groups[i];
+      if (!offset) {
+        group = ui("section","duplicate-group");
+        const title = ui("strong");
+        title.append(icon(video ? "videos" : "images"), t(video ? "Видео" : "Фото") + " · " + (isEnglish() ? "Group " : "Группа ") + (i+1));
+        group.append(title);
+        results.append(group);
+      }
+      const file = files[offset++];
+      const row = ui("button","duplicate-file");
+      row.append(ui("span","",file.path), ui("small","",bytes(file.size)),icon("folder"));
+      row.setAttribute("aria-label",t("Открыть папку файла") + " " + file.path);
+      row.onclick = () => send("duplicate_open", {id:file.id});
+      group.append(row);
+      if (offset === files.length) { i++; offset = 0 }
+    }
+    if (i === groups.length) results.onscroll = null;
+  }
+  results.onscroll = () => {
+    if (results.scrollHeight - results.scrollTop - results.clientHeight < 320) showMore();
+  };
+  results.scrollTop = 0;
+  showMore();
+}
+
 const sorter = $("#sorter"), duration = $("#sortDuration"), sortFolder = $("#sortFolder");
 const apply = $("#sortApply"), cancel = $("#sortCancel"), sortBar = $("#sortBar");
 const splitVideos = () => duration.getAttribute("aria-checked") === "true";
@@ -441,7 +523,7 @@ function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, 
 }
 window.dock = {
   translations(data) { english = data },
-  render, error, paste, sortView, sortProgress, sortNotice,
+  render, error, paste, sortView, sortProgress, sortNotice, duplicateView,
   confirmExit() { if (!$("#exitConfirm").open) $("#exitConfirm").showModal() },
   settings() { if (!$("dialog[open]")) $("#settings").showModal() },
   added() { reset(); filter = "all"; render(state); $("#toast").hidden = true; window.scrollTo(0,0) },

@@ -6,6 +6,12 @@ import sys
 import threading
 from pathlib import Path
 
+# Older Linux shortcuts invoke /usr/bin/python3 directly, outside the installed environment.
+if __name__ == "__main__" and sys.platform.startswith("linux") and sys.prefix == sys.base_prefix:
+    python = Path(__file__).resolve().parent / ".venv/bin/python"
+    if python.is_file() and python != Path(sys.executable):
+        os.execv(python, [str(python), "-E", "-s", "-B", *sys.argv])
+
 from PySide6.QtCore import QLocale, QObject, QStandardPaths, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -15,6 +21,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from downloads import ACTIVE, CHILD_FLAGS, ENGINE, ROOT, Queue
+from duplicates import DuplicateScan
 from sorter import SortPlan
 
 WEB = ROOT / "ui"
@@ -53,6 +60,7 @@ class DropDock(QWebEngineView):
         self.posted.connect(self.deliver)
         self.sort_plan = None
         self.sort_state = "idle"
+        self.duplicates = None
         self.exit_confirmed = False
         folder = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         self.queue = Queue(path or state_path(), Path(folder) / "DropDock", self.dispatch,
@@ -127,6 +135,8 @@ class DropDock(QWebEngineView):
                     self.choose(action)
                 case "sort_folder" | "sort_scan" | "sort_move" | "sort_stop" | "sort_open" | "sort_reset":
                     self.sort_action(action, msg.get("split") is True)
+                case "duplicate_folder" | "duplicate_scan" | "duplicate_open" | "duplicate_close":
+                    self.duplicate_action(action, key)
                 case "forget":
                     self.queue.state["cookies"] = ""
                     self.queue.save()
@@ -142,12 +152,48 @@ class DropDock(QWebEngineView):
                 case "add":
                     self.queue.add(msg["text"], msg["kind"])
                     self.send("added")
-                case "stop" | "pause" | "resume" | "retry" | "remove" | "clear":
+                case "stop" | "pause" | "resume" | "prioritize" | "retry" | "remove" | "clear":
                     self.queue.action(action, key)
         except ValueError as exc:
             self.send("error", str(exc))
         except OSError:
             self.send("error", "Не удалось сохранить очередь. Проверьте место на диске.")
+
+    def duplicate_action(self, action, key):
+        scan = self.duplicates
+        if action == "duplicate_close":
+            if scan:
+                scan.stop()
+            self.duplicates = None
+            return
+        if action == "duplicate_open":
+            folder = scan.folder(key) if scan else None
+            if not folder or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+                self.send("duplicateView", dict(error="Не удалось открыть выбранную папку."))
+            return
+        root = scan.root if scan else Path(self.queue.state["folder"])
+        if action == "duplicate_folder" or not root.is_dir():
+            selected = QFileDialog.getExistingDirectory(self, self.localized("Поиск дубликатов"),
+                                                        str(root if root.is_dir() else root.parent))
+            if not selected:
+                return
+            root = Path(selected)
+        if scan:
+            scan.stop()
+        scan = self.duplicates = DuplicateScan(root)
+        self.send("duplicateView", dict(folder=str(root), busy=action == "duplicate_scan"))
+        if action == "duplicate_folder":
+            return
+
+        def update(data):
+            if self.duplicates is scan:
+                self.send("duplicateView", data)
+
+        def run():
+            result = scan.run(lambda index, total: self.dispatch(update, dict(index=index, total=total)))
+            self.dispatch(update, result)
+
+        threading.Thread(target=run, daemon=True).start()
 
     def sort_action(self, action, split):
         plan = self.sort_plan
@@ -239,6 +285,8 @@ class DropDock(QWebEngineView):
             return
         if self.sort_state == "scan":
             self.sort_plan.cancel.set()
+        if self.duplicates:
+            self.duplicates.stop()
         self.queue.close()
         event.accept()
 

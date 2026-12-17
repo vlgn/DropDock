@@ -2,7 +2,7 @@
 
 **English** · [Русский](README.ru.md) · [Download for Windows, macOS or Linux](https://github.com/vlgn/DropDock/releases/latest)
 
-DropDock is a desktop app for downloading files, albums and profiles from sites supported by Cyberdrop-DL, including RedGIFs, Bunkr and GoFile. You can also organize photos and videos already on your computer, including files from nested folders.
+DropDock downloads files, albums and profiles from sites supported by Cyberdrop-DL, including RedGIFs, Bunkr and GoFile. You can also sort photos and videos and find visual duplicates across folders on your computer.
 
 ![DropDock in dark mode showing a download in progress, a queued album and a completed album](https://raw.githubusercontent.com/vlgn/DropDock/main/DropDock.en.png)
 
@@ -27,8 +27,10 @@ Paste one or more links with Ctrl+V or ⌘V, or drag them in from your browser. 
 - Click **RedGIFs, Bunkr, GoFile and more** to search supported sites by name or address. RedGIFs accepts individual videos, photos and profiles. Profile links download all accessible posts of the selected type, in HD when available.
 - The default destination is **DropDock** in your Downloads folder. Changes apply to new jobs. The folder icon on a download opens its destination.
 - Select an album or profile name to open the original link. DropDock may request a queued album title without cookies. When a title is unavailable, the file name or link identifier is shown.
-- The queue shows the current step, file, speed and total size when available. Bunkr album totals reflect the file type filter. Until all sizes are known, the percentage is based on the number of files processed.
+- The queue shows the current step, file, speed and total size when available. Bunkr albums show how many links have been prepared for the selected file type. Progress is based on bytes when all sizes are known. If sizes are missing, files are already on disk or a download fails, the percentage tracks files processed.
+- If a file is unavailable, DropDock continues with the remaining files. The summary separates new downloads, files already on disk, skipped items and failed downloads. If a page cannot be opened and its file count is unknown, DropDock reports a link error. Select **Retry** to check the source again and skip recognized files.
 - **Pause** holds the current job and the queue behind it. **Resume** continues in the same session. A long pause may cause the server to close the connection.
+- Choose **Download now** on a queued album to pause the current one and start the selected album. When it finishes, fails or is stopped, DropDock resumes the most recently interrupted job. A job you paused manually stays paused.
 - **Stop** interrupts a job. **Quit** stops active jobs and saves the queue. **Retry** may start a file over. Incomplete `.part` files can remain on disk.
 
 ## Repeat downloads
@@ -38,6 +40,14 @@ Starting with 1.1.1, DropDock remembers individual files in the download folder 
 **Sort files** updates this record even when it renames a file to avoid a conflict. Clearing the queue or restarting DropDock keeps the record. Select a different download folder to save another copy.
 
 DropDock checks the local file identity, size and modification time, plus the size reported by the site when available. Moving files outside DropDock, a site changing its links or sorting files before they were recorded can cause repeat downloads. If a site replaces content at the same address without reporting a different size, the change may go undetected. Files sorted before 1.1.1 have no automatic link to their original source.
+
+## Find visual duplicates
+
+Open **Duplicates**, select a folder and choose **Find duplicates**. DropDock scans subfolders locally, including while downloads continue. It skips unfinished `.part` files. Select a match to open its folder. The scan does not move or delete files.
+
+DropDock compares decoded photos and video frames. Different names, tags and audio tracks are ignored. It can recognize resized and recompressed copies. For long videos it checks duration and samples several points before comparing the video streams. A different encoding may require a full frame comparison, which can take time. **Stop search** cancels the scan.
+
+Review matches before deciding which copies to keep. Very small differences may be missed, and heavy compression, cropping or changes in timing can prevent a match.
 
 ## Sort local files
 

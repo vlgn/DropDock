@@ -70,7 +70,7 @@ def unix_launcher(zig, folder, platform):
         binary.parent.mkdir()
         info = dict(CFBundleExecutable="DropDock", CFBundleName="DropDock", CFBundleDisplayName="DropDock",
                     CFBundleIdentifier="app.dropdock.Desktop", CFBundlePackageType="APPL",
-                    CFBundleShortVersionString="1.1.1", CFBundleVersion="3", CFBundleIconFile="DropDock.icns",
+                    CFBundleShortVersionString="1.2.0", CFBundleVersion="4", CFBundleIconFile="DropDock.icns",
                     LSMinimumSystemVersion="14.0", NSHighResolutionCapable=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         png = icon(512)
@@ -100,7 +100,7 @@ def build(target, stage):
         windows_launcher(zig, folder)
     else:
         unix_launcher(zig, folder, platform)
-    for name in ("dropdock.py", "downloads.py", "engine.py", "file_history.py", "legacy.py", "sorter.py",
+    for name in ("dropdock.py", "downloads.py", "duplicates.py", "engine.py", "file_history.py", "legacy.py", "sorter.py",
                  "LICENSE", "requirements.txt", "README.md", "README.ru.md"):
         shutil.copy2(ROOT / name, app)
     shutil.copytree(ROOT / "ui", app / "ui")

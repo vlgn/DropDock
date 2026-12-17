@@ -74,10 +74,13 @@ class Transfer:
         self.kind = kind
         self.title = None
         self.sizes = {}
+        self.album_pending = set()
         self.pending = {}
         self.existing = []
         self.has_album = False
         self.last_bytes = 0
+        self.last_existing = 0
+        self.checking = False
         self.changed_at = time.monotonic()
 
     def includes(self, ext):
@@ -89,7 +92,9 @@ class Transfer:
             ext = Path(file.name).suffix.lower() or ".mp4"
             if self.includes(ext):
                 size = str(file.size)
-                self.sizes[("bunkr", "/f/" + file.slug)] = int(size) if size.isdecimal() else None
+                key = ("bunkr", "/f/" + file.slug)
+                self.sizes[key] = int(size) if size.isdecimal() else None
+                self.album_pending.add(key)
             yield file
         self.has_album = True
 
@@ -107,6 +112,9 @@ class Transfer:
             await complete(item, domain)
             if not item.is_segment and item.path:
                 history.record(source_key(root, item), item.path)
+                # The downloader can also recognize files saved before our local index existed.
+                if not item.downloaded:
+                    self.existing.append(item.path)
 
         client.mark_completed = mark_completed
         original = client.download_file
@@ -128,23 +136,35 @@ class Transfer:
 
         client.download_file = download_file
 
+    def failures(self, ui):
+        links = sum(error.count for error in ui.scrape_errors)
+        # A Bunkr album identifies files before their download links are resolved.
+        unresolved = min(links, len(self.album_pending)) if self.has_album else 0
+        return ui.files.stats.failed + unresolved, links - unresolved
+
     def snapshot(self, mapper):
         ui = mapper.tui
         files = ui.files.stats
+        failed, link_errors = self.failures(ui)
         active = ui.downloads.__json__()
         size = ui.downloads.bytes_downloaded
         for key, item in self.pending.items():
             if item.size:
                 self.sizes[key] = item.size
-        total = len(self.sizes)
+        existing = len(self.existing)
+        total = len(self.sizes) + existing
         scanned = mapper.task_mngr.scrape.done.is_set()
         total_bytes = None
-        if total and (scanned or self.has_album) and all(self.sizes.values()):
+        if self.sizes and (scanned or self.has_album) and all(self.sizes.values()):
             total_bytes = sum(self.sizes.values())
-        if size != self.last_bytes:
-            self.last_bytes, self.changed_at = size, time.monotonic()
+        if size != self.last_bytes or existing != self.last_existing:
+            self.checking = size == self.last_bytes
+            self.last_bytes, self.last_existing = size, existing
+            self.changed_at = time.monotonic()
         idle = int(time.monotonic() - self.changed_at)
         current = ""
+        prepared = None
+        preparing = self.has_album and self.album_pending and not size
         if active:
             task = max(active, key=lambda t: t["speed"] or 0)
             current = next((item.filename for item in self.pending.values()
@@ -152,11 +172,18 @@ class Transfer:
             phase = "receiving" if any(t["bytes_downloaded"] for t in active) else "waiting"
             if idle >= 5:
                 phase = "waiting"
+        elif preparing and idle < 5:
+            phase = "preparing"
+            prepared = total - len(self.album_pending) + failed - files.failed
+        elif self.checking and idle < 5:
+            phase = "checking"
         elif self.pending:
             item = next(iter(self.pending.values()))
             current = item.filename
             phase = "retry" if item.attempts > 1 else "request"
-        elif total > files.completed + files.failed:
+        elif preparing:
+            phase = "waiting"
+        elif total > files.completed + failed + existing:
             phase = "preparing"
         elif not scanned:
             phase = "search"
@@ -164,16 +191,17 @@ class Transfer:
             phase = "finishing"
         if any(m.startswith("Merging ") for m in ui.status.__json__()["messages"]):
             phase = "merging"
-        if total_bytes:
+        if total_bytes and not existing and not failed:
             fraction = size / total_bytes
         else:
             partial = sum(min(1, t["completed"] / t["size"]) for t in active if t["size"])
-            fraction = (files.completed + files.failed + partial) / total if total else 0
+            fraction = (files.completed + existing + failed + partial) / total if total else 0
         return dict(
             phase=phase, current=current, parallel=len(active), size=size, total_bytes=total_bytes,
             idle=idle if phase in ("request", "waiting", "retry") and idle >= 5 else 0,
             speed=round(sum(t["speed"] or 0 for t in active)) if phase == "receiving" else 0,
-            count=files.completed, total=total, failed=files.failed,
+            count=files.completed, total=total, existing=existing, prepared=prepared,
+            failed=failed, link_errors=link_errors, skipped=files.skipped,
             percent=min(99, int(100 * fraction)),
         )
 
@@ -198,7 +226,9 @@ def error_message(ui):
             return "Этот адрес не поддерживается. Проверьте формат ссылки."
         if "space" in msg:
             return "Недостаточно места на диске."
-        if any(s in msg for s in ("timeout", "timed out", "connect", "dns", "network", "ssl")):
+        if "timeout" in msg or "timed out" in msg:
+            return "Сайт не передал данные вовремя. Повторите позже."
+        if any(s in msg for s in ("connect", "dns", "network", "ssl")):
             return "Не удалось подключиться к сайту. Проверьте сеть и повторите."
         if err.code:
             return f"Сайт вернул ошибку {err.code}."
@@ -208,23 +238,30 @@ def error_message(ui):
     return ""
 
 
-def result(manager, ui):
+def result(manager, ui, progress):
     root = manager.config.download_folder.resolve()
     paths = [d.path.resolve() for d in manager.completed_downloads]
     saved = [p for p in paths if p.is_relative_to(root) and p.is_file() and p.stat().st_size]
     issue = error_message(ui)
     if len(saved) != len(paths):
         issue = "Часть файлов не найдена в папке загрузки."
-    if not saved:
-        if ui.files.stats.prev_completed and not issue:
-            return dict(status="existing", count=ui.files.stats.prev_completed, directory=str(root))
-        elif ui.files.stats.skipped and not issue:
+    failed, link_errors = progress.failures(ui)
+    outcome = dict(count=len(saved), size=sum(p.stat().st_size for p in saved),
+                   existing=len(progress.existing), skipped=ui.files.stats.skipped,
+                   failed=failed + len(paths) - len(saved), link_errors=link_errors, message=issue)
+    if saved or progress.existing:
+        outcome["directory"] = os.path.commonpath([p.parent for p in saved or progress.existing])
+    if saved:
+        outcome.update(status="partial" if issue else "done", filename=saved[0].name if len(saved) == 1 else "")
+    elif ui.files.stats.prev_completed and not issue:
+        outcome.update(status="existing", count=ui.files.stats.prev_completed)
+        outcome.setdefault("directory", str(root))
+    else:
+        if ui.files.stats.skipped and not issue:
             issue = "Нет файлов выбранного типа. Попробуйте «Все файлы»."
-        return dict(status="error", count=0, message=issue or "По ссылке нет доступных файлов.")
-    return dict(status="partial" if issue else "done", message=issue, count=len(saved),
-                size=sum(p.stat().st_size for p in saved),
-                directory=os.path.commonpath([p.parent for p in saved]),
-                filename=saved[0].name if len(saved) == 1 else "")
+        outcome.update(status="partial" if progress.existing else "error",
+                       message=issue or "По ссылке нет доступных файлов.")
+    return outcome
 
 
 async def download(manager, url, progress):
@@ -239,12 +276,7 @@ async def download(manager, url, progress):
             ticker.cancel()
             with suppress(asyncio.CancelledError):
                 await ticker
-        outcome = result(manager, mapper.tui)
-        if progress.existing:
-            if outcome["status"] == "existing":
-                outcome["directory"] = os.path.commonpath([p.parent for p in progress.existing])
-            else:
-                outcome["existing"] = len(progress.existing)
+        outcome = result(manager, mapper.tui, progress)
         if progress.title:
             outcome["title"] = progress.title
         return outcome
@@ -297,6 +329,11 @@ def run(job):
     async def start_file(downloader, media_item, streams=None):
         if not media_item.is_segment and progress.includes(media_item.ext.lower()):
             key = progress.key(media_item)
+            # Bunkr can resolve hundreds of file links before sending the first byte.
+            if key in progress.album_pending:
+                progress.album_pending.remove(key)
+                if not progress.last_bytes:
+                    progress.changed_at = time.monotonic()
             known_size = media_item.size or progress.sizes.get(key)
             saved = history.find(source_key(root, media_item), known_size)
             if saved:
