@@ -5,15 +5,18 @@ import itertools
 import json
 import os
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 
 from cyberdrop_dl import aio
 from cyberdrop_dl.config import Config
-from cyberdrop_dl.crawlers import Registry
+from cyberdrop_dl.constants import FileExt
+from cyberdrop_dl.crawlers import Registry, bunkr
 from cyberdrop_dl.manager import Manager
 from cyberdrop_dl.models.validators import to_yarl_url
 from cyberdrop_dl.scrape_mapper import ScrapeMapper
+from cyberdrop_dl.url_objects import ScrapeItem
 
 import legacy  # Registers the additional sites with Cyberdrop-DL.
 
@@ -41,12 +44,14 @@ async def private_permissions(path, mode):
     await asyncio.to_thread(path.chmod, mode & 0o700, follow_symlinks=False)
 
 
-def protect_partial_files(client):
+def protect_partial_files(client, progress):
     # This run has its own database. An existing .part cannot be attributed to it.
     original = client.mark_incomplete
 
     async def start(item, domain):
         if not item.is_segment:
+            if progress.includes(item.ext.lower()):
+                progress.sizes.setdefault(progress.key(item), item.size)
             path = item.download_folder / item.filename
             if os.path.lexists(str(path) + ".part") or path.is_symlink():
                 for n in itertools.count(1):
@@ -59,26 +64,111 @@ def protect_partial_files(client):
     client.mark_incomplete = start
 
 
-def snapshot(mapper):
-    ui = mapper.tui
-    files = ui.files.stats
-    active = ui.downloads.__json__()
-    waiting = ui.downloads.get_queue()
-    progress = sum(min(1, t["completed"] / t["size"]) for t in active if t["size"])
-    total = files.completed + files.failed + len(active) + waiting
-    return dict(
-        size=ui.downloads.bytes_downloaded,
-        speed=round(sum(t["speed"] or 0 for t in active)),
-        count=files.completed,
-        total=total,
-        percent=min(99, int(100 * (files.completed + files.failed + progress) / total)) if total else 0,
-    )
+class Transfer:
+    """Track one link. Use sizes from the album first, then the actual response headers."""
 
+    def __init__(self, kind):
+        self.kind = kind
+        self.title = None
+        self.sizes = {}
+        self.pending = {}
+        self.has_album = False
+        self.last_bytes = 0
+        self.changed_at = time.monotonic()
 
-async def report(mapper):
-    while True:
-        emit(snapshot(mapper))
-        await asyncio.sleep(.35)
+    def includes(self, ext):
+        types = {"images": FileExt.IMAGE, "videos": FileExt.VIDEO, "audio": FileExt.AUDIO}
+        return self.kind == "all" or ext in types[self.kind]
+
+    def album_files(self, files):
+        for file in files:
+            ext = Path(file.name).suffix.lower() or ".mp4"
+            if self.includes(ext):
+                size = str(file.size)
+                self.sizes[("bunkr", "/f/" + file.slug)] = int(size) if size.isdecimal() else None
+            yield file
+        self.has_album = True
+
+    @staticmethod
+    def key(item):
+        if item.domain == "bunkr" and item.referer.path.startswith("/f/"):
+            return "bunkr", item.referer.path
+        return item.id
+
+    def track(self, client):
+        protect_partial_files(client, self)
+        original = client.download_file
+
+        async def download_file(domain, item):
+            if item.is_segment:
+                return await original(domain, item)
+            key = self.key(item)
+            self.pending[key] = item
+            try:
+                downloaded = await original(domain, item)
+                if downloaded:
+                    self.sizes[key] = item.size
+                else:
+                    self.sizes.pop(key, None)  # Already saved or filtered out.
+                return downloaded
+            finally:
+                self.pending.pop(key, None)
+
+        client.download_file = download_file
+
+    def snapshot(self, mapper):
+        ui = mapper.tui
+        files = ui.files.stats
+        active = ui.downloads.__json__()
+        size = ui.downloads.bytes_downloaded
+        for key, item in self.pending.items():
+            if item.size:
+                self.sizes[key] = item.size
+        total = len(self.sizes)
+        scanned = mapper.task_mngr.scrape.done.is_set()
+        total_bytes = None
+        if total and (scanned or self.has_album) and all(self.sizes.values()):
+            total_bytes = sum(self.sizes.values())
+        if size != self.last_bytes:
+            self.last_bytes, self.changed_at = size, time.monotonic()
+        idle = int(time.monotonic() - self.changed_at)
+        current = ""
+        if active:
+            task = max(active, key=lambda t: t["speed"] or 0)
+            current = next((item.filename for item in self.pending.values()
+                            if str(item.url) == task["url"]), task["description"])
+            phase = "receiving" if any(t["bytes_downloaded"] for t in active) else "waiting"
+            if idle >= 5:
+                phase = "waiting"
+        elif self.pending:
+            item = next(iter(self.pending.values()))
+            current = item.filename
+            phase = "retry" if item.attempts > 1 else "request"
+        elif total > files.completed + files.failed:
+            phase = "preparing"
+        elif not scanned:
+            phase = "search"
+        else:
+            phase = "finishing"
+        if any(m.startswith("Merging ") for m in ui.status.__json__()["messages"]):
+            phase = "merging"
+        if total_bytes:
+            fraction = size / total_bytes
+        else:
+            partial = sum(min(1, t["completed"] / t["size"]) for t in active if t["size"])
+            fraction = (files.completed + files.failed + partial) / total if total else 0
+        return dict(
+            phase=phase, current=current, parallel=len(active), size=size, total_bytes=total_bytes,
+            idle=idle if phase in ("request", "waiting", "retry") and idle >= 5 else 0,
+            speed=round(sum(t["speed"] or 0 for t in active)) if phase == "receiving" else 0,
+            count=files.completed, total=total, failed=files.failed,
+            percent=min(99, int(100 * fraction)),
+        )
+
+    async def report(self, mapper):
+        while True:
+            emit(self.snapshot(mapper))
+            await asyncio.sleep(.35)
 
 
 def error_message(ui):
@@ -125,10 +215,10 @@ def result(manager, ui):
                 filename=saved[0].name if len(saved) == 1 else "")
 
 
-async def download(manager, url):
+async def download(manager, url, progress):
     async with manager.database:
         mapper = ScrapeMapper(manager)
-        ticker = asyncio.create_task(report(mapper))
+        ticker = asyncio.create_task(progress.report(mapper))
         try:
             async with mapper():
                 await mapper.run((to_yarl_url(url),))
@@ -137,7 +227,10 @@ async def download(manager, url):
             ticker.cancel()
             with suppress(asyncio.CancelledError):
                 await ticker
-        return result(manager, mapper.tui)
+        outcome = result(manager, mapper.tui)
+        if progress.title:
+            outcome["title"] = progress.title
+        return outcome
 
 
 def run(job):
@@ -162,9 +255,34 @@ def run(job):
         "network": {"read_timeout": 60}, "min_free_space": "512MiB",
         "cookies": job.get("cookies") or None,
     })
+    progress = Transfer(kind)
+    setup = ScrapeItem.setup_as
+
+    def record_title(item, title, item_type, *, album_id=None):
+        setup(item, title, item_type, album_id=album_id)
+        if not progress.title and not item.parents and title:
+            # create_title adds the site name to the folder. The card already shows the domain.
+            name = title.rpartition(" (")[0] if title.endswith(")") and " (" in title else title
+            if name.strip() and name != "Untitled":
+                progress.title = " ".join(name.split())[:300]
+                emit({"title": progress.title})
+
+    # Cyberdrop-DL reads Bunkr sizes but discards them before queuing the files.
+    make_parser = bunkr._make_album_parser
+
+    def album_parser():
+        parse = make_parser()
+        return lambda script: progress.album_files(parse(script))
+
     with Manager(config=config)() as manager:
-        protect_partial_files(manager.download_client)
-        return aio.run(download(manager, job["url"]))
+        progress.track(manager.download_client)
+        bunkr._make_album_parser = album_parser
+        ScrapeItem.setup_as = record_title
+        try:
+            return aio.run(download(manager, job["url"], progress))
+        finally:
+            ScrapeItem.setup_as = setup
+            bunkr._make_album_parser = make_parser
 
 
 if __name__ == "__main__":

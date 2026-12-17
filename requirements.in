@@ -1,2 +1,3 @@
 cyberdrop-dl-patched==10.18.0
+psutil==7.2.2
 PySide6-WebEngine==6.12.1.140

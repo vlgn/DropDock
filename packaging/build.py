@@ -28,6 +28,19 @@ def run(*args, cwd=ROOT):
     subprocess.run(args, cwd=cwd, check=True)
 
 
+def relocate_python(config, runtime):
+    # uv embeds the absolute build directory in Unix Python's configuration.
+    source = config.read_text().replace(str(runtime), "@PYTHON_ROOT@")
+    temp = config.with_suffix(".tmp")
+    temp.write_text(source + """
+import sys
+for key, value in build_time_vars.items():
+    if isinstance(value, str):
+        build_time_vars[key] = value.replace("@PYTHON_ROOT@", sys.base_prefix)
+""")
+    temp.replace(config)
+
+
 def icon(size):
     img = QImage(size, size, QImage.Format_ARGB32)
     img.fill(Qt.transparent)
@@ -93,6 +106,8 @@ def build(target, stage):
     shutil.copytree(runtime, folder / "runtime", symlinks=True, copy_function=os.link,
                     ignore=shutil.ignore_patterns("python", "__pycache__", "pip", "pip-*.dist-info", "pip3*"))
     packages = folder / "runtime" / ("Lib" if win else "lib/python3.14") / "site-packages"
+    for config in packages.parent.glob("_sysconfigdata_*.py"):
+        relocate_python(config, runtime)
     install = ("uv", "pip", "install", "-q", "--only-binary=:all:", "--python-platform", wheels,
                "--python-version", "3.14", "--target")
     run(*install, packages, "-r", "requirements.txt")
@@ -107,7 +122,7 @@ def build(target, stage):
         (media / (binary + (".exe" if win else ""))).chmod(0o755)
     if not win and not mac:
         archive = f"DropDock-{target}.tar.gz"
-        run("tar", "-czf", archive, "DropDock", cwd=stage)
+        run("tar", "--owner=0", "--group=0", "--numeric-owner", "-czf", archive, "DropDock", cwd=stage)
     else:
         archive = f"DropDock-{target}.zip"
         run("zip", "-q", "-1", "-yr", archive, "DropDock.app" if mac else "DropDock", cwd=stage)

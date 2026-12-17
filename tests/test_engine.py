@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cyberdrop_dl import appdata
-from cyberdrop_dl.crawlers import redgifs
+from cyberdrop_dl.crawlers import bunkr, redgifs
 from cyberdrop_dl.scrape_mapper import _best_match, get_crawlers_mapping
 
 from downloads import ENGINE
@@ -83,6 +83,39 @@ class EngineTest(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(file.stat().st_mode & 0o077, 0)
 
+    def test_bunkr_size_and_filter(self):
+        from bs4 import BeautifulSoup
+        from yarl import URL
+
+        async def album(_, url):
+            entries = [dict(id=i, name=name, original=None, extension="image", type="file",
+                            slug=f"item{i}", size=size, timestamp="14:05:00 01/01/2026",
+                            thumbnail="https://example.org/thumb.png")
+                       for i, (name, size) in enumerate([("test.png", 2056), ("skip.mp4", 10000)])]
+            return BeautifulSoup('<meta property="og:title" content="Example"><script>window.albumFiles = '
+                                 + json.dumps(entries) + ';</script>', 'html.parser')
+
+        async def lookup(_, file_id):
+            return bunkr.FileDownload(src=URL(self.base + ("/test.png" if file_id == 0 else "/skip.mp4")))
+
+        async def sign(_, src):
+            return src
+
+        with (
+            patch.object(appdata, "_default_app_dirs", appdata.AppDirs.from_path(self.work)),
+            patch.object(bunkr.BunkrCrawler, "_request_soup_lenient", album),
+            patch.object(bunkr.BunkrAPI, "download", lookup),
+            patch.object(bunkr.BunkrAPI, "sign", sign),
+            patch.object(engine, "emit") as emit,
+        ):
+            result = engine.run(dict(url="https://bunkr.cr/a/example", kind="images", folder=str(self.folder)))
+        self.assertEqual(result["status"], "done", result)
+        self.assertEqual(result["size"], 2056)
+        self.assertEqual(result["title"], "Example")
+        events = [c.args[0] for c in emit.call_args_list if c.args[0].get("total")]
+        self.assertTrue(events)
+        self.assertTrue(all(e["total"] == 1 and e["total_bytes"] == 2056 for e in events), events[:2])
+
     def test_not_a_success(self):
         for path, kind in [("/unsupported", "all"), ("/image.png", "videos"), ("/missing.png", "images")]:
             with self.subTest(path=path):
@@ -107,6 +140,7 @@ class EngineTest(unittest.TestCase):
                                      folder=str(self.folder)))
         self.assertEqual(result["status"], "done", result)
         self.assertEqual(result["count"], 2)
+        self.assertEqual(result["title"], "example")
         self.assertEqual(sorted(p.name for p in self.folder.rglob("*.png")), ["first.png", "second.png"])
 
 

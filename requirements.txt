@@ -72,8 +72,10 @@ propcache==0.5.4
     #   aiohttp
     #   cyberdrop-dl-patched
     #   yarl
-psutil==7.2.2 ; sys_platform != 'android'
-    # via cyberdrop-dl-patched
+psutil==7.2.2
+    # via
+    #   -r requirements.in
+    #   cyberdrop-dl-patched
 pycparser==3.12
     # via
     #   cffi

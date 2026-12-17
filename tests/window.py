@@ -19,6 +19,8 @@ from PySide6.QtTest import QTest
 class LocalFiles(BaseHTTPRequestHandler):
     def do_GET(self):
         data = (WEB / "logo.svg").read_bytes()
+        if self.path == "/stream.svg":
+            data *= 12000
         self.send_response(200)
         self.send_header("Content-Type", "image/svg+xml")
         self.send_header("Content-Length", str(len(data)))
@@ -26,6 +28,11 @@ class LocalFiles(BaseHTTPRequestHandler):
         if self.path.startswith("/slow"):
             time.sleep(4)
         try:
+            if self.path == "/stream.svg":
+                for offset in range(0, len(data), 65536):
+                    self.wfile.write(data[offset:offset+65536])
+                    time.sleep(.055)
+                return
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -96,6 +103,75 @@ class WindowTest(unittest.TestCase):
         QTest.keyClick(self.app.focusProxy(), Qt.Key_Return)
         self.assertEqual(self.js('$("#kind").textContent'), "Только аудио")
         self.assertTrue(self.js('$("#kindMenu").hidden'))
+
+    def test_album_status(self):
+        self.app.resize(670, 510)
+        job = dict(url="https://bunkr.cr/a/example", id="1", status="running", kind="all",
+                   phase="preparing", total=715, count=0, size=0, total_bytes=9*1024**3, percent=0)
+        self.js(f'dock.render({json.dumps(dict(self.queue.state, jobs=[job]))})')
+        self.assertTrue(self.js('!!$(".info .activity")'))
+        self.assertIn("715", self.js('$(".info").innerText'))
+        self.assertIn("9 ГБ", self.js('$(".info").innerText'))
+        self.assertNotIn("Проверка", self.js('$("article").innerText'))
+        self.assertTrue(self.js('!!$(".running [title=Пауза]")'))
+        self.assertTrue(self.js('$(".activity").getBoundingClientRect().bottom <= $("progress").getBoundingClientRect().top'))
+        self.assertTrue(self.js('document.documentElement.scrollWidth <= innerWidth'))
+
+    def test_pause_resume(self):
+        self.queue.add(self.base + "/stream.svg", "images")
+        wait(lambda: self.queue.jobs[0].get("size", 0) > 0)
+        job = self.queue.jobs[0]
+        self.assertEqual(job.get("total_bytes"), (WEB / "logo.svg").stat().st_size * 12000)
+        self.assertIn("Скачиваю", self.js('$(".activity").innerText'))
+        self.mouse(".running [title='Пауза']")
+        wait(lambda: job["status"] == "paused")
+        partial = next(self.root.rglob("*.part"))
+        size = partial.stat().st_size
+        self.assertGreater(size, 0)
+        QTest.qWait(900)
+        self.assertEqual(partial.stat().st_size, size)
+        self.assertIn("На паузе", self.js('$(".activity").innerText'))
+        self.assertNotIn("/с", self.js('$(".meta").innerText'))
+        self.mouse(".paused [title='Продолжить']")
+        wait(lambda: job["status"] == "done")
+        self.assertEqual(next(self.root.rglob("stream.svg")).read_bytes(), (WEB / "logo.svg").read_bytes()*12000)
+
+    def test_open_source(self):
+        url = "https://redd.it/xyz?src=original#post"
+        with patch.object(self.queue, "advance"):
+            self.queue.add(url, "all")
+        job = self.queue.jobs[0]
+        with patch.object(QDesktopServices, "openUrl", return_value=True) as launch:
+            for status in ("waiting", "running", "paused", "done", "error"):
+                job["status"] = status
+                self.queue.save()
+                wait(lambda: self.js(f'!!$(".{status} .source")'))
+                self.mouse(".source")
+                wait(lambda: launch.called)
+                self.assertEqual(launch.call_args.args[0].toString(), url)
+                launch.reset_mock()
+            job["source"] = "file:///etc/hosts"
+            self.click(".source")
+            wait(lambda: self.js('!$("#toast").hidden'))
+            launch.assert_not_called()
+
+    def test_pending_album_title(self):
+        with patch("downloads.album_title", return_value="День у моря"):
+            self.queue.add(self.base + "/slow.svg " + self.base + "/a/yz83", "all")
+            wait(lambda: self.js('$(".waiting .name")?.textContent') == "День у моря")
+        self.assertEqual(self.queue.jobs[1]["status"], "waiting")
+        self.assertEqual(self.queue.jobs[1]["url"], self.base + "/a/yz83")
+
+    def test_stop_paused(self):
+        self.queue.add(self.base + "/slow.svg\n" + self.base + "/next.svg", "all")
+        job = self.queue.jobs[0]
+        self.queue.action("pause", job["id"])
+        self.assertEqual(job["status"], "paused")
+        self.queue.action("clear", None)
+        self.assertEqual(len(self.queue.jobs), 2)
+        self.queue.action("stop", job["id"])
+        wait(lambda: self.queue.jobs[-1]["status"] == "done")
+        self.assertEqual(job["status"], "stopped")
 
     def test_interactions(self):
         self.assertTrue(self.js('!!window.dock'))

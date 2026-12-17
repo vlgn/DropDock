@@ -12,19 +12,42 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import psutil
+
 ROOT = Path(__file__).resolve().parent
 PYTHON = Path(sys.executable)
 if os.name == "nt":
     PYTHON = PYTHON.with_name("python.exe")
 ENGINE = [PYTHON, "-E", "-s", "-B", ROOT / "engine.py"]
 CHILD_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-ACTIVE = {"waiting", "running"}
+ACTIVE = {"waiting", "running", "paused"}
 TYPES = {"all", "images", "videos", "audio"}
+ALBUM_PATH = re.compile(r"^/(?:a|albums?|gallery|g)/[^/]+", re.I)
 
 
-def parse_urls(text):
-    links = []
-    for value in text.split():
+def album_title(url):
+    """Best-effort preview while an album waits. Never send the user's cookies."""
+    from http.client import HTTPException
+    from urllib.request import urlopen
+
+    from bs4 import BeautifulSoup
+
+    try:
+        with urlopen(url, timeout=6) as page:
+            if page.headers.get_content_type() != "text/html":
+                return None
+            soup = BeautifulSoup(page.read(131072), "html.parser")
+        tag = soup.select_one('meta[property="og:title"][content], meta[name="og:title"][content]')
+        heading = soup.select_one("h1")
+        text = tag["content"] if tag else heading.get_text(" ") if heading else ""
+        return " ".join(text.split())[:300] or None
+    except (OSError, ValueError, HTTPException):
+        return None
+
+
+def parse_links(text):
+    links = {}
+    for index, value in enumerate(text.split(), 1):
         try:
             url = urlsplit(value if "://" in value else "https://" + value)
             host = url.hostname
@@ -32,14 +55,15 @@ def parse_urls(text):
                     or url.username is not None or any(c in value for c in '<>"\\')
                     or url.port == 0 or not re.fullmatch(rb"[a-z0-9.-]+", host.encode("idna"))):
                 raise ValueError
+            source = url.geturl()
             if host == "redd.it" and re.fullmatch(r"/[a-zA-Z0-9]+/?", url.path):
                 url = url._replace(netloc="www.reddit.com", path="/comments" + url.path.rstrip("/"))
         except ValueError:
-            raise ValueError(f"Проверьте ссылку № {len(links) + 1}. Нужен адрес сайта или файла.") from None
-        links.append(url.geturl())
+            raise ValueError(f"Проверьте ссылку № {index}. Нужен адрес сайта или файла.") from None
+        links.setdefault(url.geturl(), source)
     if not links:
         raise ValueError("Сначала вставьте ссылку.")
-    return list(dict.fromkeys(links))
+    return links
 
 
 class Queue:
@@ -56,6 +80,12 @@ class Queue:
         for job in self.jobs:
             if job["status"] in ACTIVE:
                 job["status"] = "stopped"
+            if not job.get("title") and job.get("directory") and ALBUM_PATH.match(urlsplit(job["url"]).path):
+                folder = Path(job["folder"])
+                directory = Path(job["directory"])
+                if directory != folder and directory.is_relative_to(folder):
+                    name = directory.relative_to(folder).parts[0]
+                    job["title"] = re.sub(r" \([^()]+\)$", "", name)
 
     def save(self):
         self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -70,12 +100,28 @@ class Queue:
             raise ValueError("Выберите тип файлов.")
         existing = {(j["url"], j["kind"], j["folder"]) for j in self.jobs if j["status"] in ACTIVE}
         folder = self.state["folder"]
-        new = [dict(id=uuid.uuid4().hex, url=url, folder=folder, kind=kind, status="waiting")
-               for url in parse_urls(text) if (url, kind, folder) not in existing]
+        new = [dict(id=uuid.uuid4().hex, url=url, source=source, folder=folder, kind=kind, status="waiting")
+               for url, source in parse_links(text).items() if (url, kind, folder) not in existing]
         if not new:
             raise ValueError("Эти ссылки уже в очереди.")
         self.jobs.extend(new)
         self.advance()
+        albums = [j for j in new if j["status"] == "waiting" and ALBUM_PATH.match(urlsplit(j["url"]).path)]
+        if albums:
+            threading.Thread(target=self.preview_albums, args=(albums,), daemon=True).start()
+
+    def preview_albums(self, albums):
+        for job in albums:
+            if self.closed:
+                return
+            if job["status"] == "waiting" and (title := album_title(job["url"])):
+                self.dispatch(self.set_preview, job["id"], title)
+
+    def set_preview(self, key, title):
+        job = self.find(key)
+        if job and job["status"] == "waiting":
+            job["title"] = title
+            self.save()
 
     def find(self, key):
         return next((job for job in self.jobs if job["id"] == key), None)
@@ -86,8 +132,24 @@ class Queue:
             self.jobs[:] = [j for j in self.jobs if j["status"] in ACTIVE]
         elif not job:
             return
+        elif ((action == "pause" and job["status"] == "running")
+              or (action == "resume" and job["status"] == "paused")):
+            if not self.process or self.process.poll() is not None:
+                return
+            pause = action == "pause"
+            try:
+                if os.name == "nt":
+                    worker = psutil.Process(self.process.pid)
+                    worker.suspend() if pause else worker.resume()
+                else:
+                    os.killpg(self.process.pid, signal.SIGSTOP if pause else signal.SIGCONT)
+            except (ProcessLookupError, psutil.NoSuchProcess):
+                return
+            except (PermissionError, psutil.AccessDenied):
+                raise ValueError("Не удалось приостановить или продолжить загрузку.") from None
+            job.update(status="paused" if pause else "running", speed=0)
         elif action == "stop" and job["status"] in ACTIVE:
-            if job["status"] == "running":
+            if job["status"] in {"running", "paused"}:
                 self.terminate()
             job["status"] = "stopped"
         elif action == "retry" and job["status"] not in ACTIVE:
@@ -95,7 +157,8 @@ class Queue:
                    and j["kind"] == job["kind"] for j in self.jobs):
                 raise ValueError("Эта ссылка уже в очереди.")
             self.jobs.remove(job)
-            self.jobs.append({k: job[k] for k in ("id", "url", "folder", "kind")} | {"status": "waiting"})
+            self.jobs.append({k: job[k] for k in ("id", "url", "source", "folder", "kind", "title") if k in job}
+                             | {"status": "waiting"})
         elif action == "remove" and job["status"] not in ACTIVE:
             self.jobs.remove(job)
         self.advance()
@@ -153,7 +216,7 @@ class Queue:
     def finished(self, key, event):
         self.process = None
         job = self.find(key)
-        if job and job["status"] == "running":
+        if job and job["status"] in {"running", "paused"}:
             job.update(event)
         self.advance()
 
@@ -167,6 +230,7 @@ class Queue:
                         self.process.kill()
                 else:
                     os.killpg(self.process.pid, signal.SIGTERM)
+                    os.killpg(self.process.pid, signal.SIGCONT)
             except ProcessLookupError:
                 pass
 

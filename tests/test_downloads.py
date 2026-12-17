@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from downloads import Queue, parse_urls
+from downloads import Queue, parse_links
 
 
 class QueueTest(unittest.TestCase):
@@ -23,10 +23,16 @@ class QueueTest(unittest.TestCase):
         restored.save()
         self.assertEqual(Queue(*self.args).state["theme"], "light")
 
+    def test_title_from_history(self):
+        self.queue.jobs.append(dict(url="https://bunkr.cr/a/code", folder=str(self.root),
+                                    directory=str(self.root / "Путешествие (bunkr)"), status="done"))
+        self.queue.save()
+        self.assertEqual(Queue(*self.args).jobs[0]["title"], "Путешествие")
+
     def test_batch(self):
         url = "https://www.redgifs.com/watch/AbCd"
-        self.assertEqual(parse_urls(f"{url}\n{url}  imgur.com/a/1"), [url, "https://imgur.com/a/1"])
-        self.assertEqual(parse_urls("redd.it/xyz"), ["https://www.reddit.com/comments/xyz"])
+        self.assertEqual(list(parse_links(f"{url}\n{url}  imgur.com/a/1")), [url, "https://imgur.com/a/1"])
+        self.assertEqual(parse_links("redd.it/xyz"), {"https://www.reddit.com/comments/xyz": "https://redd.it/xyz"})
 
     @patch.object(Queue, "advance")
     def test_invalid_is_atomic(self, advance):

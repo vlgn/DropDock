@@ -139,7 +139,19 @@ article {
 .type.videos { color: #7d51cf; background: #f1ebff }
 .type.images { color: #078286; background: #def7f4 }
 .info { min-width: 0; flex: 1 }
+.source { max-width: 100%; gap: 5px; border-radius: 3px }
+.source svg { color: var(--blue); width: 16px; height: 16px }
+.source:hover .name { text-decoration: underline; text-underline-offset: 3px }
 .name { font-size: 16px; font-weight: 650; user-select: text }
+.activity { display: flex; gap: 8px; align-items: baseline; margin-top: 9px; color: var(--secondary); font-size: 14px; flex-wrap: wrap }
+.activity strong { color: var(--blue); font-weight: 600 }
+.activity .current { flex: 1; min-width: 60px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.paused .activity strong, .paused .pill { color: var(--secondary) }
+.paused progress::-webkit-progress-value { background: var(--dim) }
+.controls [title="Продолжить"], .controls [title="Пауза"] { color: var(--blue); background: var(--tint) }
+.controls [title="Продолжить"]:hover,.controls [title="Пауза"]:hover { box-shadow: inset 0 0 0 1px var(--blue) }
+.pill:empty { display: none }
+.meta { flex-wrap: wrap; row-gap: 3px }
 .meta,.note { color: var(--dim); margin-top: 5px; font-size: 14px; font-variant-numeric: tabular-nums }
 .meta span { flex-shrink: 0 }
 .meta span:first-child { flex-shrink: 1; max-width: 45% }

@@ -112,10 +112,17 @@ class DropDock(QWebEngineView):
                     self.queue.save()
                 case "open":
                     self.open_folder(key)
+                case "source":
+                    job = self.queue.find(key)
+                    if job:
+                        url = QUrl(job.get("source", job["url"]), QUrl.StrictMode)
+                        if (not url.isValid() or url.scheme() not in ("http", "https") or not url.host()
+                                or url.userInfo() or not QDesktopServices.openUrl(url)):
+                            self.send("error", "Не удалось открыть ссылку в браузере.")
                 case "add":
                     self.queue.add(msg["text"], msg["kind"])
                     self.send("added")
-                case "stop" | "retry" | "remove" | "clear":
+                case "stop" | "pause" | "resume" | "retry" | "remove" | "clear":
                     self.queue.action(action, key)
         except ValueError as exc:
             self.send("error", str(exc))

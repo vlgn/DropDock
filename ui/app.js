@@ -18,6 +18,9 @@ const glyphs = {
   filter: "M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
   search: "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6",
   trash: "M3 6h18M9 6V3h6v3m-10 0 1.5 15h11L19 6M10 10v7m4-7v7",
+  external: "M6 18 18 6M7 6h11v11",
+  pause: "M7 5h3v14H7zM14 5h3v14h-3z",
+  resume: "M6 4v16l13-8z",
   stop: "M6 6h12v12H6z", retry: "M4 4v6h6M4 10a8 8 0 1 1 1 7",
   done: "M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0m5 0 3 3 6-6",
   error: "M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0m10-4v5m0 3v.2",
@@ -166,11 +169,16 @@ $("input").oninput = searchSites;
 searchSites();
 
 const labels = {running:"Загружается",waiting:"В очереди",done:"Готово",existing:"Уже на диске",error:"Ошибка",partial:"Частично",stopped:"Остановлено"};
-const category = {running:"active",waiting:"active",done:"done",existing:"done",error:"error",partial:"error",stopped:"stopped"};
+const category = {running:"active",paused:"active",waiting:"active",done:"done",existing:"done",error:"error",partial:"error",stopped:"stopped"};
+const phases = {
+  search:"Ищу файлы по ссылке", preparing:"Готовлю файлы к скачиванию", request:"Запрашиваю файл",
+  waiting:"Жду данные от сайта", receiving:"Скачиваю", retry:"Повторяю запрос",
+  merging:"Объединяю видео и звук", finishing:"Завершаю загрузку"
+};
 const modes = {all:"Все файлы",videos:"Видео",images:"Фото",audio:"Аудио"};
 function bytes(n) {
-  const i = Math.max(0, Math.min(3, Math.floor(Math.log(n || 1) / Math.log(1024))));
-  return (n/1024**i).toLocaleString("ru-RU", {maximumFractionDigits:1}) + " " + ["Б","КБ","МБ","ГБ"][i];
+  const i = Math.max(0, Math.min(4, Math.floor(Math.log(n || 1) / Math.log(1024))));
+  return (n/1024**i).toLocaleString("ru-RU", {maximumFractionDigits:1}) + " " + ["Б","КБ","МБ","ГБ","ТБ"][i];
 }
 function row(job) {
   const url = new URL(job.url);
@@ -179,7 +187,7 @@ function row(job) {
   let title = slug || domain;
   try {title = decodeURIComponent(title)} catch {}
   if (url.pathname.startsWith("/users/")) title = "@" + title;
-  title = job.filename || title;
+  title = job.title || job.filename || title;
   let kind = job.kind;
   if (kind === "all") {
     if (/\.(mp4|mov|webm|mkv|avi)$/i.test(title) || (domain === "redgifs.com" && /^\/(ifr|watch)\//.test(url.pathname))) kind = "videos";
@@ -191,28 +199,49 @@ function row(job) {
   const type = ui("div","type " + kind);
   type.append(icon(kind));
   const info = ui("div","info");
-  const name = ui("div","name",title);
-  name.title = title;
+  const name = ui("button","source");
+  name.append(ui("span","name",title), icon("external"));
+  name.title = "Открыть в браузере\n" + (job.source || job.url);
+  name.setAttribute("aria-label", "Открыть в браузере " + title);
+  name.onclick = () => send("source", {id:job.id});
   const meta = ui("div","meta");
   const detail = text => meta.append(ui("span","",text));
   detail(domain);
-  const running = job.status === "running", active = category[job.status] === "active";
-  if (running && job.total > 1) detail(job.count + " из " + job.total);
+  const running = job.status === "running", paused = job.status === "paused";
+  const live = running || paused, active = category[job.status] === "active";
+  if (live && job.total > 1) detail(job.count + " из " + job.total);
   else if (job.count > 1) detail("Файлов " + job.count);
-  else if (!job.size) detail(modes[job.kind]);
-  if (job.size) detail(bytes(job.size));
+  else if (!live && !job.size) detail(modes[job.kind]);
+  if (live && job.total_bytes) detail(bytes(job.size || 0) + " из " + bytes(job.total_bytes));
+  else if (job.size) detail(bytes(job.size));
+  if (live && job.phase && !job.total_bytes) detail("Общий размер уточняется");
   if (running && job.speed) detail(bytes(job.speed) + "/с");
+  if (live && job.failed) detail("Ошибок " + job.failed);
   info.append(name,meta);
-  if (running) {
-    const bar = ui("progress",job.percent ? "" : "busy");
+  if (live) {
+    const text = paused ? "На паузе" : phases[job.phase] || "Запускаю загрузку";
+    const activity = ui("div","activity");
+    activity.append(ui("strong","",text));
+    if (job.current) {
+      const current = ui("span","current",job.current);
+      current.title = job.current;
+      activity.append(current);
+    }
+    if (running && job.parallel > 1) activity.append(ui("span","", "+ ещё " + (job.parallel-1)));
+    if (running && job.idle) activity.append(ui("span","",job.idle + " с без данных"));
+    const busy = running && !job.total_bytes && !job.percent;
+    const bar = ui("progress",busy ? "busy" : "");
     bar.max = 100;
-    bar.value = job.percent || 25;
-    info.append(bar);
+    bar.value = busy ? 25 : job.percent || 0;
+    bar.setAttribute("aria-label", text);
+    if (busy) bar.setAttribute("aria-valuetext", text);
+    info.append(activity,bar);
   }
   if (job.message) info.append(ui("div","note",job.message));
   const status = ui("div","pill");
   if (["done","error"].includes(category[job.status])) status.append(icon(category[job.status]));
-  status.append(running ? (job.percent ? job.percent + "%" : job.size ? "Загрузка" : "Проверка…") : labels[job.status]);
+  if (!live) status.append(labels[job.status]);
+  else if (job.total_bytes || job.total > 1 || job.percent) status.append((job.percent || 0) + "%");
   const controls = ui("div","controls");
   function control(symbol, action, label) {
     const btn = ui("button","icon");
@@ -222,7 +251,9 @@ function row(job) {
     btn.onclick = () => send(action, {id: job.id});
     controls.append(btn);
   }
-  if (job.directory || running) control("folder","open","Открыть папку загрузки");
+  if (job.directory || live) control("folder","open","Открыть папку загрузки");
+  if (running) control("pause","pause","Пауза");
+  if (paused) control("resume","resume","Продолжить");
   if (active) control("stop","stop","Остановить");
   else {
     if (category[job.status] !== "done") control("retry","retry","Повторить");
