@@ -1,0 +1,286 @@
+"use strict";
+
+const $ = selector => document.querySelector(selector);
+const $$ = selector => document.querySelectorAll(selector);
+let desktop;
+const send = (action, data = {}) => desktop.message(JSON.stringify({action, ...data}));
+const input = $("textarea");
+const glyphs = {
+  sun: "M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M7 12a5 5 0 1 0 10 0 5 5 0 1 0-10 0",
+  moon: "M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z",
+  settings: "M9.6 3.8 10.3 2h3.4l.7 1.8 2.2 1.3 2-.3 1.8 3-1.3 1.6v4.8l1.3 1.6-1.8 3-2-.3-2.2 1.3-.7 2.2h-3.4l-.7-2.2-2.2-1.3-2 .3-1.8-3 1.3-1.6V9.4L3.6 7.8l1.8-3 2 .3zM8.8 12a3.2 3.2 0 1 0 6.4 0 3.2 3.2 0 1 0-6.4 0",
+  check: "m5 12 4 4L19 6",
+  link: "M9 15l6-6m-4-3 2-2a5 5 0 0 1 7 7l-4 4a5 5 0 0 1-7 0m4 3-2 2a5 5 0 0 1-7-7l4-4a5 5 0 0 1 7 0",
+  paste: "M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9z",
+  download: "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
+  folder: "M3 19V5c0-1 .6-1.6 1.6-1.6H10l2.4 3H20c1 0 1.6.6 1.6 1.6v11c0 1-.6 1.6-1.6 1.6H4.6C3.6 20.6 3 20 3 19ZM3 10h18",
+  right: "m9 6 6 6-6 6", chevron: "m6 9 6 6 6-6", x: "M6 6l12 12M6 18 18 6",
+  filter: "M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
+  search: "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6",
+  trash: "M3 6h18M9 6V3h6v3m-10 0 1.5 15h11L19 6M10 10v7m4-7v7",
+  stop: "M6 6h12v12H6z", retry: "M4 4v6h6M4 10a8 8 0 1 1 1 7",
+  done: "M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0m5 0 3 3 6-6",
+  error: "M2 12a10 10 0 1 1 20 0 10 10 0 1 1-20 0m10-4v5m0 3v.2",
+  file: "M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h6",
+  videos: "M3 6c0-1 .8-2 2-2h14c1.2 0 2 1 2 2v12c0 1-.8 2-2 2H5c-1.2 0-2-1-2-2zM10 9l5 3-5 3z",
+  images: "M3 5q0-2 2-2h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2zM3 17l5-5 4 4 4-5 5 6M14 8a1 1 0 1 0 2 0 1 1 0 1 0-2 0",
+  audio: "M9 18V6l11-3v12M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0m11-3a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+};
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  for (const [k,v] of Object.entries({viewBox:"0 0 24 24", fill:"none", stroke:"currentColor",
+           "stroke-width":1.85, "stroke-linecap":"round", "stroke-linejoin":"round", "aria-hidden":true})) {
+    svg.setAttribute(k, v);
+  }
+  path.setAttribute("d", glyphs[name]);
+  svg.append(path);
+  return svg;
+}
+for (const el of $$("[data-icon]")) el.append(icon(el.dataset.icon));
+for (const button of $$("button[title]")) button.setAttribute("aria-label",button.title);
+const ui = (tag, cls, text="") => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = text;
+  return el;
+};
+
+let timer, state, sites = {}, filter = "all";
+function error(message) {
+  clearTimeout(timer);
+  $("#toast").textContent = message;
+  $("#toast").hidden = false;
+  timer = setTimeout(() => $("#toast").hidden = true, 4300);
+}
+function prepare() {
+  const count = input.value.trim().split(/\s+/).filter(Boolean).length;
+  input.classList.toggle("multi", input.value.includes("\n"));
+  $("#reset").hidden = !input.value;
+  $("#paste").hidden = Boolean(input.value);
+  $("form span").textContent = count > 1 ? "Скачать (" + count + ")" : "Скачать";
+}
+function paste(text) {
+  if (!text.trim()) return error("В буфере обмена нет текста.");
+  input.value = text.trim();
+  input.focus();
+  prepare();
+}
+function reset() {
+  input.value = "";
+  prepare();
+}
+input.oninput = prepare;
+input.onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    $("form").requestSubmit();
+  }
+};
+$("form").onsubmit = e => {
+  e.preventDefault();
+  send("add", {text: input.value, kind: selectedKind().dataset.kind});
+};
+$("#reset").onclick = () => {reset(); input.focus()};
+$("#paste").onclick = () => send("paste");
+$("#open").onclick = () => send("open");
+$("#preferences").onclick = () => window.dock.settings();
+$("#theme").onclick = () => send("theme");
+
+const kindButton = $("#kindButton"), menu = $("#kindMenu");
+const choices = [...menu.children];
+const selectedKind = () => menu.querySelector('[aria-checked="true"]');
+function showMenu(open) {
+  kindButton.setAttribute("aria-expanded", String(open));
+  menu.hidden = !open;
+  if (open) {
+    menu.classList.toggle("above", kindButton.getBoundingClientRect().bottom + menu.offsetHeight + 10 > innerHeight);
+    selectedKind().focus({preventScroll:true});
+  }
+}
+kindButton.onclick = () => showMenu(menu.hidden);
+for (const choice of choices) {
+  choice.append(icon("check"));
+  choice.onclick = () => {
+    selectedKind().setAttribute("aria-checked", "false");
+    choice.setAttribute("aria-checked", "true");
+    $("#kind").textContent = choice.textContent;
+    showMenu(false);
+    kindButton.focus({preventScroll:true});
+  };
+}
+$(".kindPicker").onkeydown = event => {
+  const key = event.key;
+  if (key === "Tab") { showMenu(false); return }
+  if (!["ArrowDown","ArrowUp","Home","End","Escape"].includes(key)) return;
+  event.preventDefault();
+  if (key === "Escape") { showMenu(false); kindButton.focus(); return }
+  if (menu.hidden) { showMenu(true); return }
+  const i = choices.indexOf(document.activeElement);
+  const next = key === "Home" ? 0 : key === "End" ? choices.length - 1 : i + (key === "ArrowUp" ? -1 : 1);
+  choices[(next + choices.length) % choices.length].focus({preventScroll:true});
+};
+document.addEventListener("pointerdown", e => {
+  if (!menu.hidden && !e.target.closest(".kindPicker")) showMenu(false);
+});
+window.addEventListener("blur", () => showMenu(false));
+$("#folder").onclick = $("#changeFolder").onclick = () => send("folder");
+$("#cookies").onclick = () => send("cookies");
+$("#forget").onclick = () => send("forget");
+$("#catalog").onclick = () => {$("#sites").showModal(); $("input").focus()};
+$("#clear").onclick = () => $("#confirm").showModal();
+$("#clearAll").onclick = () => {$("#confirm").close(); send("clear")};
+for (const button of $$(".close")) button.onclick = () => button.closest("dialog").close();
+for (const item of $$("nav button")) item.onclick = () => {filter = item.dataset.filter; render(state)};
+
+document.onkeydown = e => {
+  if ($("dialog[open]")) return;
+  if ((e.ctrlKey || e.metaKey) && e.code === "KeyV" && document.activeElement !== input) {
+    e.preventDefault();
+    send("paste");
+  }
+  if ((e.ctrlKey || e.metaKey) && e.code === "KeyL") {e.preventDefault(); input.focus(); input.select()}
+};
+document.ondragover = e => {e.preventDefault(); $("#drop").hidden = false};
+document.ondragleave = e => {if (!e.relatedTarget) $("#drop").hidden = true};
+document.ondrop = e => {
+  e.preventDefault();
+  $("#drop").hidden = true;
+  paste(e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"));
+};
+
+function searchSites() {
+  const query = $("input").value.trim().toLowerCase();
+  const matches = [];
+  for (const [name, hosts] of Object.entries(sites)) {
+    if (![name, ...hosts].some(h => h.toLowerCase().includes(query))) continue;
+    const row = ui("div","site");
+    const display = hosts.find(h => query && h.includes(query)) || hosts[0];
+    row.append(ui("b","",name),ui("span","",display));
+    matches.push(row);
+  }
+  $("#matches").replaceChildren(...(matches.length ? matches : [ui("p","",
+    Object.keys(sites).length ? "Совпадений нет. Прямые ссылки на медиафайлы тоже поддерживаются." : "Загружаем список…")]));
+}
+$("input").oninput = searchSites;
+searchSites();
+
+const labels = {running:"Загружается",waiting:"В очереди",done:"Готово",existing:"Уже на диске",error:"Ошибка",partial:"Частично",stopped:"Остановлено"};
+const category = {running:"active",waiting:"active",done:"done",existing:"done",error:"error",partial:"error",stopped:"stopped"};
+const modes = {all:"Все файлы",videos:"Видео",images:"Фото",audio:"Аудио"};
+function bytes(n) {
+  const i = Math.max(0, Math.min(3, Math.floor(Math.log(n || 1) / Math.log(1024))));
+  return (n/1024**i).toLocaleString("ru-RU", {maximumFractionDigits:1}) + " " + ["Б","КБ","МБ","ГБ"][i];
+}
+function row(job) {
+  const url = new URL(job.url);
+  const domain = url.hostname.replace(/^www\./,"");
+  const slug = url.pathname.split("/").filter(Boolean).pop();
+  let title = slug || domain;
+  try {title = decodeURIComponent(title)} catch {}
+  if (url.pathname.startsWith("/users/")) title = "@" + title;
+  title = job.filename || title;
+  let kind = job.kind;
+  if (kind === "all") {
+    if (/\.(mp4|mov|webm|mkv|avi)$/i.test(title) || (domain === "redgifs.com" && /^\/(ifr|watch)\//.test(url.pathname))) kind = "videos";
+    else if (/\.(jpg|jpeg|png|gif|webp|svg|avif)$/i.test(title)) kind = "images";
+    else if (/\.(mp3|wav|flac|aac)$/i.test(title)) kind = "audio";
+    else kind = "file";
+  }
+  const el = ui("article",job.status);
+  const type = ui("div","type " + kind);
+  type.append(icon(kind));
+  const info = ui("div","info");
+  const name = ui("div","name",title);
+  name.title = title;
+  const meta = ui("div","meta");
+  const detail = text => meta.append(ui("span","",text));
+  detail(domain);
+  const running = job.status === "running", active = category[job.status] === "active";
+  if (running && job.total > 1) detail(job.count + " из " + job.total);
+  else if (job.count > 1) detail("Файлов " + job.count);
+  else if (!job.size) detail(modes[job.kind]);
+  if (job.size) detail(bytes(job.size));
+  if (running && job.speed) detail(bytes(job.speed) + "/с");
+  info.append(name,meta);
+  if (running) {
+    const bar = ui("progress",job.percent ? "" : "busy");
+    bar.max = 100;
+    bar.value = job.percent || 25;
+    info.append(bar);
+  }
+  if (job.message) info.append(ui("div","note",job.message));
+  const status = ui("div","pill");
+  if (["done","error"].includes(category[job.status])) status.append(icon(category[job.status]));
+  status.append(running ? (job.percent ? job.percent + "%" : job.size ? "Загрузка" : "Проверка…") : labels[job.status]);
+  const controls = ui("div","controls");
+  function control(symbol, action, label) {
+    const btn = ui("button","icon");
+    btn.title = label;
+    btn.setAttribute("aria-label",label);
+    btn.append(icon(symbol));
+    btn.onclick = () => send(action, {id: job.id});
+    controls.append(btn);
+  }
+  if (job.directory || running) control("folder","open","Открыть папку загрузки");
+  if (active) control("stop","stop","Остановить");
+  else {
+    if (category[job.status] !== "done") control("retry","retry","Повторить");
+    control("x","remove","Убрать из списка");
+  }
+  el.append(type,info,status,controls);
+  return el;
+}
+
+function render(next) {
+  if (next.theme !== state?.theme) {
+    const dark = next.theme === "dark";
+    document.documentElement.dataset.theme = next.theme;
+    const toggle = $("#theme");
+    toggle.title = dark ? "Светлая тема" : "Тёмная тема";
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.replaceChildren(icon(dark ? "sun" : "moon"));
+  }
+  state = next;
+  const jobs = state.jobs;
+  const folder = state.folder.replace(/^\/home\/[^/]+\//, "~/");
+  $("#folder span").textContent = $("#changeFolder span").textContent = folder;
+  $("#folder").title = "Изменить папку\n" + state.folder;
+  $("#cookies span").textContent = state.cookies || "Выбрать файл cookies.txt";
+  $("#forget").hidden = !state.cookies;
+  $("#clear").hidden = !jobs.some(j => category[j.status] !== "active");
+  const show = (job, f) => f === "all" || category[job.status] === f;
+  if (!jobs.length) filter = "all";
+  for (const btn of $$("nav button")) {
+    const f = btn.dataset.filter;
+    btn.setAttribute("aria-pressed", f === filter);
+    const count = jobs.filter(j => show(j,f)).length;
+    btn.querySelector("span").textContent = count || (f === "all" ? "0" : "");
+  }
+  const visible = jobs.filter(j => show(j,filter));
+  const ordered = [...visible.filter(j => show(j,"active")), ...visible.filter(j => !show(j,"active")).reverse()];
+  const list = $("#list");
+  for (const [index,job] of ordered.entries()) {
+    const old = list.children[index];
+    const signature = JSON.stringify(job);
+    if (old?.signature === signature) continue;
+    const item = row(job);
+    item.signature = signature;
+    if (old) old.replaceWith(item);
+    else list.append(item);
+  }
+  while (list.children.length > ordered.length) list.lastChild.remove();
+  $("#empty").hidden = Boolean(visible.length);
+  $("#empty h2").textContent = {all:"Очередь пуста",active:"Нет активных загрузок",done:"Нет готовых загрузок",error:"Ошибок нет"}[filter];
+  $("#empty p").hidden = filter !== "all";
+}
+window.dock = {
+  render, error, paste,
+  settings() { if (!$("dialog[open]")) $("#settings").showModal() },
+  added() { reset(); filter = "all"; render(state); $("#toast").hidden = true; window.scrollTo(0,0) },
+  sites(data) { sites = data; searchSites() }
+};
+new QWebChannel(qt.webChannelTransport, channel => {
+  desktop = channel.objects.desktop;
+  send("ready");
+});

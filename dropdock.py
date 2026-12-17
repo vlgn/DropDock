@@ -1,0 +1,193 @@
+"""DropDock desktop window for Linux, macOS and Windows."""
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QStandardPaths, Qt, QUrl, Signal, Slot
+from PySide6.QtGui import QColor, QDesktopServices, QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWebChannel import QWebChannel
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineWidgets import QWebEngineView
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from downloads import ACTIVE, CHILD_FLAGS, ENGINE, ROOT, Queue
+
+WEB = ROOT / "ui"
+PAGE = QUrl.fromLocalFile(str(WEB / "index.html"))
+
+
+def state_path():
+    if sys.platform.startswith("linux"):
+        return Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state")) / "dropdock/queue.json"
+    return Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / "queue.json"
+
+
+class LocalPage(QWebEnginePage):
+    def acceptNavigationRequest(self, url, kind, is_main_frame):
+        return is_main_frame and url == PAGE
+
+
+class Bridge(QObject):
+    @Slot(str)
+    def message(self, data):
+        self.parent().message(json.loads(data))
+
+
+class DropDock(QWebEngineView):
+    posted = Signal(object, tuple)
+
+    def __init__(self, path=None):
+        super().__init__()
+        self.setWindowTitle("DropDock")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowIcon(QIcon(str(WEB / "logo.svg")))
+        self.setMinimumSize(670, 510)
+        self.resize(1024, 795)
+        self.setContextMenuPolicy(Qt.NoContextMenu)
+        self.posted.connect(self.deliver)
+        folder = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        self.queue = Queue(path or state_path(), Path(folder) / "DropDock", self.dispatch,
+                           lambda state: self.send("render", state))
+        self.setPage(LocalPage(self))
+        self.apply_theme(self.queue.state["theme"])
+        self.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
+        self.settings().setAttribute(QWebEngineSettings.JavascriptCanOpenWindows, False)
+        self.bridge = Bridge(self)
+        self.channel = QWebChannel(self)
+        self.channel.registerObject("desktop", self.bridge)
+        self.page().setWebChannel(self.channel)
+        self.load(PAGE)
+
+    def apply_theme(self, theme):
+        dark = theme == "dark"
+        QApplication.styleHints().setColorScheme(Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light)
+        self.page().setBackgroundColor(QColor("#10141e" if dark else "#f6f7fb"))
+
+    def dispatch(self, callback, *args):
+        if not self.queue.closed:
+            self.posted.emit(callback, args)
+
+    @Slot(object, tuple)
+    def deliver(self, callback, args):
+        if not self.queue.closed:
+            callback(*args)
+
+    def send(self, name, data=None):
+        if not self.queue.closed:
+            self.page().runJavaScript(f"window.dock?.{name}({json.dumps(data)})")
+
+    def load_sites(self):
+        try:
+            sites = json.loads(subprocess.check_output([*ENGINE, "--sites"], cwd=ROOT, timeout=30,
+                                                       creationflags=CHILD_FLAGS))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            self.dispatch(self.send, "error", "Не удалось загрузить список сайтов.")
+        else:
+            self.dispatch(self.send, "sites", sites)
+
+    def message(self, msg):
+        if self.url() != PAGE or self.queue.closed:
+            return
+        action, key = msg["action"], msg.get("id")
+        try:
+            match action:
+                case "ready":
+                    self.send("render", self.queue.state)
+                    threading.Thread(target=self.load_sites, daemon=True).start()
+                case "theme":
+                    state = self.queue.state
+                    state["theme"] = "light" if state["theme"] == "dark" else "dark"
+                    self.apply_theme(state["theme"])
+                    self.queue.save()
+                case "paste":
+                    self.send("paste", QApplication.clipboard().text())
+                case "folder" | "cookies":
+                    self.choose(action)
+                case "forget":
+                    self.queue.state["cookies"] = ""
+                    self.queue.save()
+                case "open":
+                    self.open_folder(key)
+                case "add":
+                    self.queue.add(msg["text"], msg["kind"])
+                    self.send("added")
+                case "stop" | "retry" | "remove" | "clear":
+                    self.queue.action(action, key)
+        except ValueError as exc:
+            self.send("error", str(exc))
+        except OSError:
+            self.send("error", "Не удалось сохранить очередь. Проверьте место на диске.")
+
+    def choose(self, field):
+        if field == "folder":
+            folder = Path(self.queue.state["folder"])
+            selected = QFileDialog.getExistingDirectory(self, "Куда сохранять файлы",
+                                                        str(folder if folder.is_dir() else folder.parent))
+        else:
+            selected, _ = QFileDialog.getOpenFileName(self, "Выберите cookies.txt в формате Netscape",
+                                                      "", "Cookies (*.txt)")
+        if selected:
+            self.queue.state[field] = str(Path(selected))
+            self.queue.save()
+
+    def open_folder(self, key):
+        job = self.queue.find(key)
+        path = Path(job.get("directory", job["folder"]) if job else self.queue.state["folder"])
+        try:
+            if not job:
+                path.mkdir(exist_ok=True, parents=True)
+            if path.is_dir() and QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                return
+        except OSError:
+            pass
+        self.send("error", "Не удалось открыть папку. Проверьте, что она доступна.")
+
+    def closeEvent(self, event):
+        if any(j["status"] in ACTIVE for j in self.queue.jobs):
+            dlg = QMessageBox(self)
+            dlg.setText("Остановить загрузки и выйти?")
+            dlg.setInformativeText("Очередь сохранится. После запуска загрузки можно будет повторить.")
+            dlg.addButton("Остаться", QMessageBox.RejectRole)
+            leave = dlg.addButton("Выйти", QMessageBox.AcceptRole)
+            dlg.exec()
+            if dlg.clickedButton() != leave:
+                event.ignore()
+                return
+        self.queue.close()
+        event.accept()
+
+
+def main():
+    os.umask(0o077)
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("DropDock")
+    app.setDesktopFileName("app.dropdock.Desktop")
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.UserAccessOption)
+    name = "dropdock-" + str(os.getuid() if hasattr(os, "getuid") else os.environ.get("USERNAME", "user"))
+    client = QLocalSocket()
+    client.connectToServer(name)
+    if client.waitForConnected(500):
+        return 0
+    QLocalServer.removeServer(name)
+    if not server.listen(name):
+        raise RuntimeError(server.errorString())
+    window = DropDock()
+
+    def present():
+        server.nextPendingConnection().close()
+        window.showNormal() if window.isMinimized() else window.show()
+        window.raise_()
+        window.activateWindow()
+
+    server.newConnection.connect(present)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' qrc:; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>DropDock</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="qrc:///qtwebchannel/qwebchannel.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <img src="logo.svg" width="32" height="32" alt="">
+    <strong>DropDock</strong>
+    <button id="open"><i data-icon="folder"></i>Открыть папку</button>
+    <button id="theme" class="icon" title="Светлая тема"><i data-icon="sun"></i></button>
+    <button id="preferences" class="icon" title="Настройки"><i data-icon="settings"></i></button>
+  </header>
+  <main>
+    <section class="compose">
+      <h1>Новая загрузка</h1>
+      <button id="catalog">RedGIFs, Bunkr, GoFile и другие сайты <i data-icon="right"></i></button>
+      <form>
+        <div class="field">
+          <i data-icon="link"></i>
+          <textarea rows="1" autocomplete="off" spellcheck="false" aria-label="Ссылки для загрузки" placeholder="Вставьте одну или несколько ссылок"></textarea>
+          <button type="button" class="icon" id="reset" title="Очистить поле" hidden><i data-icon="x"></i></button>
+          <button type="button" id="paste"><i data-icon="paste"></i>Вставить</button>
+        </div>
+        <button class="primary" type="submit"><i data-icon="download"></i><span>Скачать</span></button>
+      </form>
+      <div class="options">
+        <button id="folder" title="Изменить папку"><i data-icon="folder"></i><span></span><i data-icon="chevron"></i></button>
+        <div class="kindPicker">
+          <button id="kindButton" aria-haspopup="menu" aria-expanded="false" aria-controls="kindMenu">
+            <i data-icon="filter"></i><span id="kind">Все файлы</span><i data-icon="chevron"></i>
+          </button>
+          <div id="kindMenu" role="menu" aria-label="Тип файлов" hidden>
+            <button role="menuitemradio" tabindex="-1" data-kind="all" aria-checked="true"><i data-icon="file"></i>Все файлы</button>
+            <button role="menuitemradio" tabindex="-1" data-kind="videos" aria-checked="false"><i data-icon="videos"></i>Только видео</button>
+            <button role="menuitemradio" tabindex="-1" data-kind="images" aria-checked="false"><i data-icon="images"></i>Только фото</button>
+            <button role="menuitemradio" tabindex="-1" data-kind="audio" aria-checked="false"><i data-icon="audio"></i>Только аудио</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="queue">
+      <div class="filters">
+        <nav aria-label="Фильтр загрузок">
+          <button data-filter="all" aria-pressed="true">Все <span>0</span></button>
+          <button data-filter="active">В работе <span></span></button>
+          <button data-filter="done">Готово <span></span></button>
+          <button data-filter="error">Ошибки <span></span></button>
+        </nav>
+        <button id="clear" hidden><i data-icon="trash"></i>Очистить</button>
+      </div>
+      <div id="list"></div>
+      <div id="empty">
+        <img src="tray.svg" width="146" height="112" alt="">
+        <h2>Очередь пуста</h2>
+        <p>Вставьте ссылку выше или перетащите её сюда</p>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="sites">
+    <div class="heading"><h2>Поддерживаемые сайты</h2><button class="icon close" title="Закрыть"><i data-icon="x"></i></button></div>
+    <div class="search"><i data-icon="search"></i><input placeholder="Найти по названию или адресу" type="search" aria-label="Поиск сайтов"></div>
+    <p>RedGIFs принимает ссылки на ролики, фото и профили. Для некоторых сайтов нужен вход в аккаунт.</p>
+    <div id="matches"></div>
+  </dialog>
+  <dialog id="settings">
+    <div class="heading"><h2>Настройки</h2><button class="icon close" title="Закрыть"><i data-icon="x"></i></button></div>
+    <h3>Папка для новых загрузок</h3>
+    <button class="pick" id="changeFolder"><i data-icon="folder"></i><span></span><i data-icon="right"></i></button>
+    <h3>Вход на сайты</h3>
+    <p>Если для доступа нужен аккаунт, выберите свой файл cookies.txt в формате Netscape. Для открытых ссылок это обычно не нужно.</p>
+    <button class="pick" id="cookies"><i data-icon="file"></i><span></span><i data-icon="right"></i></button>
+    <button id="forget" hidden>Отключить файл</button>
+    <p>История ссылок и путь к файлу хранятся на этом компьютере. Очистка списка не удаляет скачанные файлы.</p>
+  </dialog>
+  <dialog id="confirm">
+    <h2>Очистить список?</h2>
+    <p>Уберём завершённые и остановленные загрузки, включая ошибки. Файлы останутся на диске.</p>
+    <div class="buttons"><button class="close">Отмена</button><button id="clearAll" class="primary">Очистить</button></div>
+  </dialog>
+  <div id="drop" hidden>Отпустите, чтобы вставить ссылки</div>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
