@@ -55,9 +55,9 @@ i { display: inline-flex; flex: none }
 svg { width: 19px; height: 19px; flex-shrink: 0 }
 header { height: 60px; padding: 0 20px; background: var(--surface); border-bottom: 1px solid var(--line) }
 header strong { margin-right: auto; font-size: 20px; font-weight: 800; letter-spacing: -.5px }
-header .icon, #open { font-size: 14px; color: var(--secondary) }
-#open { padding: 8px 11px }
-#open:hover { color: var(--blue); background: var(--tint) }
+header button { font-size: 14px; color: var(--secondary) }
+#open, #sortFiles { padding: 8px 11px }
+header button:hover { color: var(--blue); background: var(--tint) }
 main { width: min(94%, 1050px); margin: clamp(24px, 4.7vh, 46px) auto }
 .compose {
   background: var(--scene) right top/auto 255px no-repeat, linear-gradient(var(--sky) 100px,var(--surface) 214px);
@@ -182,6 +182,32 @@ dialog input { font-size: 15px }
 .site span { color: var(--dim); font-size: 14px }
 .buttons { justify-content: end; gap: 24px; padding-top: 8px }
 .buttons button.primary { font-size: 15px; height: 42px; padding: 0 18px }
+#exitConfirm .heading { justify-content: start; gap: 14px }
+#exitConfirm p { color: var(--secondary); font-size: 15px; text-wrap: pretty }
+#exitConfirm .buttons { gap: 12px }
+#exitConfirm button { justify-content: center; height: 42px; min-width: 108px; border-radius: 11px }
+#leave { color: var(--danger); background: color-mix(in srgb, currentColor 10%, transparent) }
+#leave:hover { background: color-mix(in srgb, currentColor 18%, transparent) }
+#sorter { width: min(530px, 94%); max-height: calc(100vh - 26px) }
+#sorter button:disabled { opacity: .52; pointer-events: none }
+#sortFolder { color: var(--text) }
+#sortFolder i, #sorter[data-stage=idle] #sortFolder { color: var(--blue) }
+#sortDuration { width: 100%; justify-content: space-between; text-align: left; padding: 18px 0 }
+#sortDuration small { display: block; color: var(--dim); margin-top: 4px; font-size: 14px; font-weight: 400 }
+#sortDuration i { background: var(--dim); padding: 3px; width: 40px; border-radius: 20px }
+#sortDuration i::after { content: ""; width: 16px; height: 16px; background: white; border-radius: 50%; transition: transform .15s }
+#sortDuration[aria-checked=true] i { background: #386bf2 }
+#sortDuration[aria-checked=true] i::after { transform: translateX(18px) }
+#sortStatus:not(:empty) { border-top: 1px solid var(--line); padding: 16px 0 5px; font-weight: 650 }
+#sorter[data-stage=done] #sortStatus { color: var(--success) }
+#sortGroups .group { display: flex; align-items: center; gap: 10px; padding-top: 9px; color: var(--secondary) }
+#sortGroups .type { width: 28px; height: 28px; border-radius: 8px }
+#sortGroups svg { width: 17px; height: 17px }
+#sortGroups strong { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text) }
+#sortCurrent { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; color: var(--secondary) }
+#sortNote:empty { display: none }
+#sortWarning { color: var(--danger) }
+#sorter .buttons { margin-top: 12px }
 #drop,#toast { position: fixed; z-index: 4; pointer-events: none; text-align: center }
 #drop { inset: 14px; background: var(--surface); color: var(--blue); display: grid; place-content: center; border: 2px dashed #7199fa; border-radius: 19px; font-size: 22px; font-weight: 600 }
 #toast { left: 50%; transform: translateX(-50%); bottom: 24px; padding: 13px 22px; background: #182743; color: white; border-radius: 12px; box-shadow: 0 4px 16px #2744761f; width: max-content; max-width: 88% }
@@ -196,6 +222,12 @@ dialog input { font-size: 15px }
   .controls { gap: 1px }
 }
 @media (max-height: 680px) {
+  #sorter { padding: 14px 20px }
+  #sorter p, #sorter .buttons, #sortFolder { margin: 7px 0 0 }
+  #sortDuration { padding: 10px 0 }
+  #sortStatus:not(:empty) { padding: 9px 0 0 }
+  #sortGroups .group { padding-top: 5px }
+  #sortGroups .type { width: 23px; height: 23px }
   main { margin: 16px auto }
   .queue { margin-top: 12px }
   #empty { min-height: 140px; height: calc(100vh - 418px) }

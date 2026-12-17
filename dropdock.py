@@ -12,9 +12,10 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from downloads import ACTIVE, CHILD_FLAGS, ENGINE, ROOT, Queue
+from sorter import SortPlan
 
 WEB = ROOT / "ui"
 PAGE = QUrl.fromLocalFile(str(WEB / "index.html"))
@@ -49,6 +50,9 @@ class DropDock(QWebEngineView):
         self.resize(1024, 795)
         self.setContextMenuPolicy(Qt.NoContextMenu)
         self.posted.connect(self.deliver)
+        self.sort_plan = None
+        self.sort_state = "idle"
+        self.exit_confirmed = False
         folder = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         self.queue = Queue(path or state_path(), Path(folder) / "DropDock", self.dispatch,
                            lambda state: self.send("render", state))
@@ -98,6 +102,10 @@ class DropDock(QWebEngineView):
                 case "ready":
                     self.send("render", self.queue.state)
                     threading.Thread(target=self.load_sites, daemon=True).start()
+                case "exit":
+                    self.exit_confirmed = True
+                    if not self.close():
+                        self.exit_confirmed = False
                 case "theme":
                     state = self.queue.state
                     state["theme"] = "light" if state["theme"] == "dark" else "dark"
@@ -107,6 +115,8 @@ class DropDock(QWebEngineView):
                     self.send("paste", QApplication.clipboard().text())
                 case "folder" | "cookies":
                     self.choose(action)
+                case "sort_folder" | "sort_scan" | "sort_move" | "sort_stop" | "sort_open" | "sort_reset":
+                    self.sort_action(action, msg.get("split") is True)
                 case "forget":
                     self.queue.state["cookies"] = ""
                     self.queue.save()
@@ -128,6 +138,61 @@ class DropDock(QWebEngineView):
             self.send("error", str(exc))
         except OSError:
             self.send("error", "Не удалось сохранить очередь. Проверьте место на диске.")
+
+    def sort_action(self, action, split):
+        plan = self.sort_plan
+        if self.sort_state in ("scan", "move"):
+            if action == "sort_stop":
+                plan.cancel.set()
+            return
+        if action == "sort_reset":
+            self.sort_plan = None
+            self.sort_state = "idle"
+            return
+        if action == "sort_folder":
+            start = plan.root if plan else Path(self.queue.state["folder"])
+            selected = QFileDialog.getExistingDirectory(self, "Выберите папку для сортировки",
+                                                        str(start if start.is_dir() else start.parent))
+            if not selected:
+                return
+            plan = SortPlan(selected, split)
+        elif not plan:
+            return
+        elif action == "sort_scan":
+            plan = SortPlan(plan.root, split)
+        elif action == "sort_open":
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(plan.root))):
+                self.send("sortNotice", "Не удалось открыть выбранную папку.")
+            return
+        elif action != "sort_move" or self.sort_state != "preview" or not plan.moves or plan.split != split:
+            return
+
+        self.sort_plan = plan
+        moving = action == "sort_move"
+        self.sort_state = "move" if moving else "scan"
+        self.send("sortView", dict(stage=self.sort_state, folder=str(plan.root), total=len(plan.moves)))
+
+        def progress(index, name):
+            self.dispatch(self.send, "sortProgress", dict(index=index, name=name))
+
+        def run():
+            try:
+                result = plan.move(progress) if moving else plan.scan(progress)
+                stage = "done" if moving else "preview"
+                if plan.cancel.is_set():
+                    stage = "stopped" if moving else "cancelled"
+            except (ValueError, OSError) as exc:
+                stage = "cancelled"
+                result = dict(error=str(exc) if isinstance(exc, ValueError) else "Проверьте доступ к папке.")
+            self.dispatch(self.finish_sort, stage, result)
+
+        threading.Thread(target=run, daemon=not moving).start()
+
+    def finish_sort(self, stage, result):
+        self.sort_state = stage
+        self.send("sortView", dict(stage=stage, **result))
+        if stage != "preview":
+            self.sort_plan.moves.clear()
 
     def choose(self, field):
         if field == "folder":
@@ -154,16 +219,16 @@ class DropDock(QWebEngineView):
         self.send("error", "Не удалось открыть папку. Проверьте, что она доступна.")
 
     def closeEvent(self, event):
-        if any(j["status"] in ACTIVE for j in self.queue.jobs):
-            dlg = QMessageBox(self)
-            dlg.setText("Остановить загрузки и выйти?")
-            dlg.setInformativeText("Очередь сохранится. После запуска загрузки можно будет повторить.")
-            dlg.addButton("Остаться", QMessageBox.RejectRole)
-            leave = dlg.addButton("Выйти", QMessageBox.AcceptRole)
-            dlg.exec()
-            if dlg.clickedButton() != leave:
-                event.ignore()
-                return
+        if self.sort_state == "move":
+            self.send("sortNotice", "Дождитесь окончания сортировки или нажмите «Остановить».")
+            event.ignore()
+            return
+        if not self.exit_confirmed and any(j["status"] in ACTIVE for j in self.queue.jobs):
+            event.ignore()
+            self.send("confirmExit")
+            return
+        if self.sort_state == "scan":
+            self.sort_plan.cancel.set()
         self.queue.close()
         event.accept()
 

@@ -1,6 +1,7 @@
 """Exercise the actual Qt window with a temporary queue and local HTTP server."""
 
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -90,6 +91,85 @@ class WindowTest(unittest.TestCase):
     def click(self, selector):
         self.js(f'document.querySelector({json.dumps(selector)}).click()')
 
+    def pick_directory(self, button, destination):
+        def choose_folder():
+            dialog = self.qt.activeModalWidget()
+            if not isinstance(dialog, QFileDialog):
+                QTimer.singleShot(50, choose_folder)
+                return
+            dialog.setDirectory(str(destination))
+            QTimer.singleShot(150, dialog.accept)
+
+        QTimer.singleShot(100, choose_folder)
+        self.click(button)
+
+    def test_sort_files(self):
+        folder = self.root / "Отпуск"
+        nested = folder / "День 1"
+        nested.mkdir(parents=True)
+        (nested / "парк.jpg").write_bytes(b"photo")
+        (folder / "парк.jpg").write_bytes(b"second")
+        (folder / "заметки.txt").write_bytes(b"text")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=1:d=45",
+                        "-c:v", "mpeg4", str(nested / "море.mp4")], check=True)
+        self.app.resize(670, 510)
+        wait(lambda: self.js("innerHeight === 510"))
+        self.mouse("#sortFiles")
+        wait(lambda: self.js('$("#sorter").open'))
+        self.assertTrue(self.js('$("#sortApply").disabled'))
+        self.assertFalse(self.js("splitVideos()"))
+        self.pick_directory("#sortFolder", folder)
+        wait(lambda: self.js('$("#sorter").dataset.stage === "preview"'))
+        self.assertEqual(self.js('[...$$("#sortGroups strong")].map(e => e.textContent)'), ["2", "1"])
+        self.mouse("#sortDuration")
+        wait(lambda: self.js('$("#sortGroups").textContent.includes("Свыше 15 до 45 с")'))
+        self.assertTrue(self.js('$("#sortApply").getBoundingClientRect().bottom <= innerHeight'))
+        self.assertFalse((folder / "Фото").exists())
+        self.assertTrue((nested / "море.mp4").exists())
+        self.mouse("#sortApply")
+        wait(lambda: self.js('$("#sorter").dataset.stage === "done"'))
+        self.assertIn("3", self.js('$("#sortStatus").textContent'))
+        self.assertIn("1", self.js('$("#sortNote").textContent'))
+        self.assertTrue((folder / "Видео/Свыше 15 до 45 с/море.mp4").is_file())
+        self.assertEqual({p.read_bytes() for p in (folder / "Фото").iterdir()}, {b"photo", b"second"})
+        self.assertTrue((folder / "заметки.txt").exists())
+        self.assertEqual(self.queue.state["folder"], str(self.root / "Моя папка"))
+        with patch.object(QDesktopServices, "openUrl", return_value=True) as launch:
+            self.mouse("#sortApply")
+            wait(lambda: launch.called)
+            self.assertEqual(Path(launch.call_args.args[0].toLocalFile()), folder)
+        self.mouse("#sortCancel")
+        wait(lambda: self.app.sort_plan is None)
+
+    def test_sort_cancel(self):
+        folder = self.root / "Архив"
+        folder.mkdir()
+        source = folder / "видео.mp4"
+        source.touch()
+        self.click("#theme")
+        self.click("#sortFiles")
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(folder)):
+            self.click("#sortFolder")
+            wait(lambda: self.js('$("#sorter").dataset.stage === "preview"'))
+        self.click("#sortCancel")
+        wait(lambda: self.app.sort_plan is None)
+        self.app.sort_action("sort_move", False)
+        self.assertTrue(source.exists())
+        self.click("#sortFiles")
+        self.click("#sortDuration")
+        hold = threading.Event()
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(folder)), \
+                patch("sorter.probe", side_effect=lambda path: hold.wait(5)):
+            self.click("#sortFolder")
+            wait(lambda: self.js('$("#sorter").dataset.stage === "scan"'))
+            self.assertTrue(self.js('$("#sortApply").hidden && $("#sortFolder").disabled'))
+            self.click("#sortCancel")
+            wait(lambda: self.app.sort_plan.cancel.is_set())
+            hold.set()
+            wait(lambda: self.js('$("#sorter").dataset.stage === "cancelled"'))
+        self.app.sort_action("sort_move", True)
+        self.assertEqual(list(folder.iterdir()), [source])
+
     def test_compact_menu(self):
         self.app.resize(670, 510)
         wait(lambda: self.js("innerHeight === 510"))
@@ -103,6 +183,43 @@ class WindowTest(unittest.TestCase):
         QTest.keyClick(self.app.focusProxy(), Qt.Key_Return)
         self.assertEqual(self.js('$("#kind").textContent'), "Только аудио")
         self.assertTrue(self.js('$("#kindMenu").hidden'))
+
+    def test_exit_confirmation(self):
+        self.app.resize(670, 510)
+        self.app.setAttribute(Qt.WA_DeleteOnClose, False)
+        self.queue.add(self.base + "/stream.svg\n" + self.base + "/next.svg", "images")
+        wait(lambda: self.queue.jobs[0].get("size", 0) > 0)
+        process = self.queue.process
+        self.assertTrue(self.js('!!$("#exitConfirm")'))
+        self.assertFalse(self.app.close())
+        wait(lambda: self.js('$("#exitConfirm").open'))
+        self.assertEqual(self.js("document.activeElement.id"), "stay")
+        self.assertTrue(self.js('["#exitConfirm", "#exitConfirm h2", "#exitConfirm p"].every(s => $(s).scrollWidth <= $(s).clientWidth && $(s).scrollHeight <= $(s).clientHeight)'))
+        self.mouse("#stay")
+        wait(lambda: self.js('!$("#exitConfirm").open'))
+        self.assertIs(self.queue.process, process)
+        self.assertIsNone(process.poll())
+        self.assertEqual(self.queue.jobs[0]["status"], "running")
+        self.queue.action("pause", self.queue.jobs[0]["id"])
+        self.click("#theme")
+        wait(lambda: self.js('document.documentElement.dataset.theme === "light"'))
+        self.assertFalse(self.app.close())
+        wait(lambda: self.js('$("#exitConfirm").open'))
+        QTest.keyClick(self.app.focusProxy(), Qt.Key_Escape)
+        wait(lambda: self.js('!$("#exitConfirm").open'))
+        self.assertEqual(self.queue.jobs[0]["status"], "paused")
+        self.assertFalse(self.app.close())
+        wait(lambda: self.js('$("#exitConfirm").open'))
+        self.mouse("#leave")
+        wait(lambda: self.queue.closed and not self.app.isVisible())
+        wait(lambda: process.poll() is not None)
+        saved = json.loads(self.queue.path.read_text(encoding="utf-8"))
+        self.assertEqual([job["status"] for job in saved["jobs"]], ["stopped", "stopped"])
+
+    def test_exit_empty_queue(self):
+        self.app.setAttribute(Qt.WA_DeleteOnClose, False)
+        self.assertTrue(self.app.close())
+        self.assertTrue(self.queue.closed)
 
     def test_album_status(self):
         self.app.resize(670, 510)
@@ -197,16 +314,7 @@ class WindowTest(unittest.TestCase):
         destination = self.root / "Отдельная папка"
         destination.mkdir()
 
-        def choose_folder():
-            dialog = self.qt.activeModalWidget()
-            if not isinstance(dialog, QFileDialog):
-                QTimer.singleShot(50, choose_folder)
-                return
-            dialog.setDirectory(str(destination))
-            QTimer.singleShot(150, dialog.accept)
-
-        QTimer.singleShot(100, choose_folder)
-        self.click("#folder")
+        self.pick_directory("#folder", destination)
         wait(lambda: self.queue.state["folder"] == str(destination))
         self.click("#catalog")
         self.js('($("input").value = "redgif", searchSites())')

@@ -13,12 +13,14 @@ const glyphs = {
   link: "M9 15l6-6m-4-3 2-2a5 5 0 0 1 7 7l-4 4a5 5 0 0 1-7 0m4 3-2 2a5 5 0 0 1-7-7l4-4a5 5 0 0 1 7 0",
   paste: "M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9z",
   download: "M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4",
+  sort: "M3 5h12M3 11h8M3 17h4M17 9v12m-4-4 4 4 4-4",
   folder: "M3 19V5c0-1 .6-1.6 1.6-1.6H10l2.4 3H20c1 0 1.6.6 1.6 1.6v11c0 1-.6 1.6-1.6 1.6H4.6C3.6 20.6 3 20 3 19ZM3 10h18",
   right: "m9 6 6 6-6 6", chevron: "m6 9 6 6 6-6", x: "M6 6l12 12M6 18 18 6",
   filter: "M3 7h3m5 0h10M3 17h10m5 0h3M6 7a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 17a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0",
   search: "M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0m12 5 6 6",
   trash: "M3 6h18M9 6V3h6v3m-10 0 1.5 15h11L19 6M10 10v7m4-7v7",
   external: "M6 18 18 6M7 6h11v11",
+  exit: "M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M10 12h11m-5-5 5 5-5 5",
   pause: "M7 5h3v14H7zM14 5h3v14h-3z",
   resume: "M6 4v16l13-8z",
   stop: "M6 6h12v12H6z", retry: "M4 4v6h6M4 10a8 8 0 1 1 1 7",
@@ -133,6 +135,7 @@ $("#forget").onclick = () => send("forget");
 $("#catalog").onclick = () => {$("#sites").showModal(); $("input").focus()};
 $("#clear").onclick = () => $("#confirm").showModal();
 $("#clearAll").onclick = () => {$("#confirm").close(); send("clear")};
+$("#leave").onclick = () => {$("#exitConfirm").close(); send("exit")};
 for (const button of $$(".close")) button.onclick = () => button.closest("dialog").close();
 for (const item of $$("nav button")) item.onclick = () => {filter = item.dataset.filter; render(state)};
 
@@ -305,8 +308,103 @@ function render(next) {
   $("#empty h2").textContent = {all:"Очередь пуста",active:"Нет активных загрузок",done:"Нет готовых загрузок",error:"Ошибок нет"}[filter];
   $("#empty p").hidden = filter !== "all";
 }
+const sorter = $("#sorter"), duration = $("#sortDuration"), sortFolder = $("#sortFolder");
+const apply = $("#sortApply"), cancel = $("#sortCancel"), sortBar = $("#sortBar");
+const splitVideos = () => duration.getAttribute("aria-checked") === "true";
+$("#sortFiles").onclick = () => {
+  sortView({stage:"idle", folder:""});
+  sorter.showModal();
+};
+sorter.onclose = () => send("sort_reset");
+sorter.oncancel = event => { if (sortFolder.disabled) event.preventDefault() };
+sortFolder.onclick = () => send("sort_folder", {split:splitVideos()});
+duration.onclick = () => {
+  duration.setAttribute("aria-checked", String(!splitVideos()));
+  if (sorter.dataset.stage !== "idle") {
+    apply.disabled = true;
+    send("sort_scan", {split:splitVideos()});
+  }
+};
+cancel.onclick = () => {
+  if (!sortFolder.disabled) return sorter.close();
+  cancel.disabled = true;
+  cancel.textContent = "Останавливаю…";
+  send("sort_stop");
+};
+apply.onclick = () => {
+  const stage = sorter.dataset.stage;
+  if (stage === "preview") apply.disabled = true;
+  send(stage === "preview" ? "sort_move" : stage === "cancelled" ? "sort_scan" : "sort_open", {split:splitVideos()});
+};
+function sortNotice(message) {
+  $("#sortWarning").textContent = message;
+  $("#sortWarning").hidden = !message;
+}
+function sortProgress({index, name}) {
+  const moving = sorter.dataset.stage === "move";
+  if (moving) sortBar.value = index;
+  $("#sortCurrent").textContent = (moving ? index + " из " + sortBar.max : "Просмотрено файлов — " + index) + " · " + name;
+}
+function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, error}) {
+  sorter.dataset.stage = stage;
+  const busy = stage === "scan" || stage === "move";
+  const finished = stage === "done" || stage === "stopped";
+  const count = Object.values(counts).reduce((a,b) => a+b, 0);
+  if (folder !== undefined) {
+    sortFolder.title = folder;
+    $("#sortFolder span").textContent = folder || "Выбрать папку";
+  }
+  sortFolder.disabled = duration.disabled = $("#sorter .close").disabled = busy;
+  cancel.disabled = false;
+  cancel.textContent = busy ? "Остановить" : finished ? "Готово" : "Отмена";
+  apply.hidden = busy;
+  apply.disabled = stage === "idle" || (stage === "preview" && !count);
+  apply.textContent = finished ? "Открыть папку" : stage === "cancelled" ? "Проверить снова" : "Переместить";
+  $("#sortActivity").hidden = !busy;
+  if (busy) {
+    $("#sortCurrent").textContent = "";
+    sortBar.classList.toggle("busy", stage === "scan");
+    sortBar.max = total || 100;
+    sortBar.value = total ? 0 : 25;
+  }
+  const status = {
+    idle:"", scan:"Ищу фото и видео…", move:"Перемещаю файлы…",
+    preview:count ? "К перемещению — " + count : unchanged ? "Все найденные файлы уже на месте" : "Нет файлов для перемещения",
+    done:"Перемещено файлов — " + count, stopped:"Остановлено · Перемещено файлов — " + count,
+    cancelled:"Просмотр прерван"
+  };
+  $("#sortStatus").textContent = status[stage];
+  const groups = $("#sortGroups");
+  groups.replaceChildren();
+  if (stage === "preview" || finished) {
+    for (const [path, number] of Object.entries(counts)) {
+      if (!number) continue;
+      const type = path === "Фото" ? "images" : "videos";
+      const badge = ui("span", "type " + type);
+      badge.append(icon(type));
+      const row = ui("div", "group");
+      row.append(badge, ui("span","",path.replace("/", " / ")), ui("strong","",number));
+      groups.append(row);
+    }
+  }
+  let note = "Сначала покажем, сколько файлов попадёт в каждую папку.";
+  if (stage === "preview") {
+    note = count ? "Если имена совпадут, добавим номер и сохраним оба файла." : "";
+    if (unchanged) note += " Уже на месте — " + unchanged + ".";
+  }
+  if (busy) note = stage === "move" ? "После остановки уже перемещённые файлы останутся в новых папках." : "Файлы пока остаются на месте.";
+  if (finished) note = renamed ? "Переименовано из-за совпадения имён — " + renamed + "." : "";
+  if (stage === "cancelled") note = "Файлы остались на месте.";
+  $("#sortNote").textContent = note;
+  if (failed && stage !== "cancelled") {
+    error = finished ? "Не удалось переместить — " + failed + ". Файлы могли измениться или стать недоступными."
+                     : "Пропущено файлов или папок — " + failed + ". Проверьте доступ.";
+  }
+  sortNotice(error);
+}
 window.dock = {
-  render, error, paste,
+  render, error, paste, sortView, sortProgress, sortNotice,
+  confirmExit() { if (!$("#exitConfirm").open) $("#exitConfirm").showModal() },
   settings() { if (!$("dialog[open]")) $("#settings").showModal() },
   added() { reset(); filter = "all"; render(state); $("#toast").hidden = true; window.scrollTo(0,0) },
   sites(data) { sites = data; searchSites() }

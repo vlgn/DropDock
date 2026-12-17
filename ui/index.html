@@ -13,6 +13,7 @@
   <header>
     <img src="logo.svg" width="32" height="32" alt="">
     <strong>DropDock</strong>
+    <button id="sortFiles"><i data-icon="sort"></i>Сортировка</button>
     <button id="open"><i data-icon="folder"></i>Открыть папку</button>
     <button id="theme" class="icon" title="Светлая тема"><i data-icon="sun"></i></button>
     <button id="preferences" class="icon" title="Настройки"><i data-icon="settings"></i></button>
@@ -64,6 +65,30 @@
     </section>
   </main>
 
+  <dialog id="sorter" aria-labelledby="sortTitle">
+    <div class="heading">
+      <h2 id="sortTitle">Сортировка файлов</h2>
+      <button class="icon close" title="Закрыть"><i data-icon="x"></i></button>
+    </div>
+    <p>Соберём файлы из выбранной папки и всех её подпапок. Здесь же создадим папки «Фото» и «Видео».</p>
+    <button id="sortFolder" class="pick" autofocus><i data-icon="folder"></i><span>Выбрать папку</span><i data-icon="right"></i></button>
+    <button id="sortDuration" role="switch" aria-checked="false">
+      <span>Разделить видео по длительности<small>До 15 с, свыше 15 до 45 с и дольше 45 с</small></span>
+      <i aria-hidden="true"></i>
+    </button>
+    <div id="sortStatus" role="status"></div>
+    <div id="sortGroups"></div>
+    <div id="sortActivity" hidden>
+      <progress id="sortBar" aria-labelledby="sortStatus"></progress>
+      <p id="sortCurrent"></p>
+    </div>
+    <p id="sortNote"></p>
+    <p id="sortWarning" role="alert" hidden></p>
+    <div class="buttons">
+      <button id="sortCancel">Отмена</button>
+      <button id="sortApply" class="primary" disabled>Переместить</button>
+    </div>
+  </dialog>
   <dialog id="sites">
     <div class="heading"><h2>Поддерживаемые сайты</h2><button class="icon close" title="Закрыть"><i data-icon="x"></i></button></div>
     <div class="search"><i data-icon="search"></i><input placeholder="Найти по названию или адресу" type="search" aria-label="Поиск сайтов"></div>
@@ -79,6 +104,17 @@
     <button class="pick" id="cookies"><i data-icon="file"></i><span></span><i data-icon="right"></i></button>
     <button id="forget" hidden>Отключить файл</button>
     <p>История ссылок и путь к файлу хранятся на этом компьютере. Очистка списка не удаляет скачанные файлы.</p>
+  </dialog>
+  <dialog id="exitConfirm" aria-labelledby="exitTitle" aria-describedby="exitText">
+    <div class="heading">
+      <i class="type" data-icon="exit"></i>
+      <h2 id="exitTitle">Остановить загрузки и выйти?</h2>
+    </div>
+    <p id="exitText">Очередь сохранится. При следующем запуске вы сможете повторить загрузки. Некоторые файлы могут начать скачиваться заново.</p>
+    <div class="buttons">
+      <button id="stay" class="primary close" autofocus>Остаться</button>
+      <button id="leave">Выйти</button>
+    </div>
   </dialog>
   <dialog id="confirm">
     <h2>Очистить список?</h2>
