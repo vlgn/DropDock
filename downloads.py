@@ -73,7 +73,7 @@ class Queue:
         self.publish = publish
         self.process = None
         self.closed = False
-        self.state = {"folder": str(default_folder), "cookies": "", "jobs": [], "theme": "dark"}
+        self.state = {"folder": str(default_folder), "cookies": "", "jobs": [], "theme": "dark", "language": "ru"}
         if path.exists():
             self.state.update(json.loads(path.read_text(encoding="utf-8")))
         self.jobs = self.state["jobs"]

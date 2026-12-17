@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from dropdock import DropDock, QApplication, QDesktopServices, QFileDialog, Qt, WEB
-from PySide6.QtCore import QEvent, QPoint, QTimer
+from PySide6.QtCore import QEvent, QLocale, QPoint, QTimer
 from PySide6.QtTest import QTest
 
 
@@ -55,6 +55,7 @@ class WindowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         QApplication.setAttribute(Qt.AA_DontUseNativeDialogs)
+        QLocale.setDefault(QLocale("ru_RU"))
         cls.qt = QApplication([])
 
     def setUp(self):
@@ -102,6 +103,72 @@ class WindowTest(unittest.TestCase):
 
         QTimer.singleShot(100, choose_folder)
         self.click(button)
+
+    def test_language_on_startup(self):
+        QLocale.setDefault(QLocale("en_US"))
+        self.addCleanup(QLocale.setDefault, QLocale("ru_RU"))
+        path = self.root / "other.json"
+        for saved, expected in [(None, "en"), ({}, "ru"), ({"language": "en"}, "en")]:
+            if saved is not None:
+                path.write_text(json.dumps(saved), encoding="utf-8")
+            window = DropDock(path)
+            self.assertEqual(window.queue.state["language"], expected)
+            window.close()
+
+    def test_language(self):
+        self.app.resize(670, 510)
+        self.click("#preferences")
+        self.assertTrue(self.js('!!$("[data-language=en]")'))
+        self.mouse("[data-language=en]")
+        wait(lambda: self.js('document.documentElement.lang === "en"'))
+        self.assertEqual(self.js('staticText.filter(([node, text]) => !Object.hasOwn(english, text)).length'), 0)
+        self.assertEqual(self.js('t("Сайт вернул ошибку 500.")'), "The site returned error 500.")
+        self.assertEqual(self.js('$("#settings h2").textContent'), "Settings")
+        self.assertEqual(self.js('$("#preferences").title'), "Settings")
+        self.assertEqual(self.js('$("#kind").textContent'), "All files")
+        self.assertEqual(self.js('$("#kindMenu [data-kind=videos]").textContent'), "Videos only")
+        self.assertEqual(self.js('$("#empty h2").textContent'), "Queue is empty")
+        self.assertTrue(self.js('document.documentElement.scrollWidth <= innerWidth'))
+        self.assertEqual(json.loads(self.queue.path.read_text(encoding="utf-8"))["language"], "en")
+        self.app.message(dict(action="language", language="unknown"))
+        self.assertEqual(self.queue.state["language"], "en")
+        self.click("#settings .close")
+        self.js('dock.paste("file:///bad")')
+        self.click("form .primary")
+        wait(lambda: self.js('$("#toast").textContent.includes("link 1")'))
+        folder = self.root / "Фотоальбом"
+        folder.mkdir()
+        (folder / "Озеро.jpg").touch()
+        self.click("#sortFiles")
+        with patch.object(QFileDialog, "getExistingDirectory", return_value=str(folder)) as choose:
+            self.click("#sortFolder")
+            wait(lambda: self.js('$("#sorter").dataset.stage === "preview"'))
+            self.assertEqual(choose.call_args.args[1], "Choose a folder to sort")
+        self.assertIn("Photos", self.js('$("#sortGroups").textContent'))
+        self.assertEqual(self.js('$("#sortApply").textContent'), "Move files")
+        self.click("#sortApply")
+        wait(lambda: self.js('$("#sorter").dataset.stage === "done"'))
+        self.assertTrue((folder / "Photos/Озеро.jpg").is_file())
+        self.click("#sortCancel")
+        job = dict(url=self.base + "/test.mp4", id="1", status="running", kind="videos",
+                   phase="receiving", title="Снять", count=1, total=3, size=1536, total_bytes=3072)
+        self.queue.jobs.append(job)
+        self.queue.save()
+        wait(lambda: self.js('!!$(".running [title=Pause]")'))
+        self.assertIn("1.5 KB of 3 KB", self.js('$(".meta").textContent'))
+        self.assertIn("Downloading", self.js('$(".activity").textContent'))
+        self.assertEqual(self.js('$(".name").textContent'), "Снять")
+        self.assertFalse(self.app.close())
+        wait(lambda: self.js('$("#exitConfirm").open'))
+        self.assertEqual(self.js('$("#stay").textContent'), "Stay")
+        self.click("#stay")
+        self.click("#preferences")
+        self.click("[data-language=ru]")
+        wait(lambda: self.js('document.documentElement.lang === "ru"'))
+        self.assertTrue(self.js('!!$(".running [title=Пауза]")'))
+        self.assertEqual(self.js('$("#settings h2").textContent'), "Настройки")
+        self.assertEqual(self.js('$("#stay").textContent'), "Остаться")
+        self.assertEqual(self.js('$("#kind").textContent'), "Все файлы")
 
     def test_sort_files(self):
         folder = self.root / "Отпуск"

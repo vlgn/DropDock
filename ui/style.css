@@ -148,8 +148,8 @@ article {
 .activity .current { flex: 1; min-width: 60px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .paused .activity strong, .paused .pill { color: var(--secondary) }
 .paused progress::-webkit-progress-value { background: var(--dim) }
-.controls [title="Продолжить"], .controls [title="Пауза"] { color: var(--blue); background: var(--tint) }
-.controls [title="Продолжить"]:hover,.controls [title="Пауза"]:hover { box-shadow: inset 0 0 0 1px var(--blue) }
+.controls :is([data-action=resume],[data-action=pause]) { color: var(--blue); background: var(--tint) }
+.controls :is([data-action=resume],[data-action=pause]):hover { box-shadow: inset 0 0 0 1px var(--blue) }
 .pill:empty { display: none }
 .meta { flex-wrap: wrap; row-gap: 3px }
 .meta,.note { color: var(--dim); margin-top: 5px; font-size: 14px; font-variant-numeric: tabular-nums }
@@ -174,6 +174,13 @@ dialog h3 { margin: 22px 0 8px; font-size: 16px }
 dialog p { font-size: 14px; margin: 14px 0 }
 dialog input { font-size: 15px }
 #settings p:last-child { margin-bottom: 0 }
+.language, .language [role=group] { display: flex; align-items: center; justify-content: space-between }
+.language { margin-top: 16px }
+.language h3 { margin: 0 }
+.language [role=group] { padding: 4px; background: var(--field); border: 1px solid var(--border); border-radius: 12px }
+.language button { color: var(--secondary); justify-content: center; min-width: 90px; padding: 8px; font-size: 14px }
+.language button:hover { color: var(--blue) }
+.language button[aria-pressed=true] { background: var(--tint); color: var(--blue) }
 .search,.pick { min-height: 46px; margin-top: 13px; width: 100%; border-radius: 10px; font-weight: 500 }
 .pick i:last-child { margin-left: auto }
 #forget { margin-top: 10px; font-size: 14px }

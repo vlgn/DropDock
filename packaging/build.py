@@ -100,7 +100,7 @@ def build(target, stage):
         windows_launcher(zig, folder)
     else:
         unix_launcher(zig, folder, platform)
-    for name in ("dropdock.py", "downloads.py", "engine.py", "legacy.py", "sorter.py", "LICENSE", "requirements.txt", "README.md"):
+    for name in ("dropdock.py", "downloads.py", "engine.py", "legacy.py", "sorter.py", "LICENSE", "requirements.txt", "README.md", "README.ru.md"):
         shutil.copy2(ROOT / name, app)
     shutil.copytree(ROOT / "ui", app / "ui")
     shutil.copytree(runtime, folder / "runtime", symlinks=True, copy_function=os.link,

@@ -6,7 +6,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QStandardPaths, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QLocale, QObject, QStandardPaths, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebChannel import QWebChannel
@@ -19,6 +19,7 @@ from sorter import SortPlan
 
 WEB = ROOT / "ui"
 PAGE = QUrl.fromLocalFile(str(WEB / "index.html"))
+ENGLISH = json.loads((WEB / "en.json").read_text(encoding="utf-8"))
 
 
 def state_path():
@@ -56,6 +57,8 @@ class DropDock(QWebEngineView):
         folder = QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
         self.queue = Queue(path or state_path(), Path(folder) / "DropDock", self.dispatch,
                            lambda state: self.send("render", state))
+        if not self.queue.path.exists() and QLocale().language() != QLocale.Russian:
+            self.queue.state["language"] = "en"
         self.setPage(LocalPage(self))
         self.apply_theme(self.queue.state["theme"])
         self.settings().setAttribute(QWebEngineSettings.LocalContentCanAccessRemoteUrls, False)
@@ -65,6 +68,9 @@ class DropDock(QWebEngineView):
         self.channel.registerObject("desktop", self.bridge)
         self.page().setWebChannel(self.channel)
         self.load(PAGE)
+
+    def localized(self, text):
+        return ENGLISH[text] if self.queue.state["language"] == "en" else text
 
     def apply_theme(self, theme):
         dark = theme == "dark"
@@ -100,12 +106,16 @@ class DropDock(QWebEngineView):
         try:
             match action:
                 case "ready":
+                    self.send("translations", ENGLISH)
                     self.send("render", self.queue.state)
                     threading.Thread(target=self.load_sites, daemon=True).start()
                 case "exit":
                     self.exit_confirmed = True
                     if not self.close():
                         self.exit_confirmed = False
+                case "language" if msg.get("language") in ("ru", "en"):
+                    self.queue.state["language"] = msg["language"]
+                    self.queue.save()
                 case "theme":
                     state = self.queue.state
                     state["theme"] = "light" if state["theme"] == "dark" else "dark"
@@ -151,15 +161,15 @@ class DropDock(QWebEngineView):
             return
         if action == "sort_folder":
             start = plan.root if plan else Path(self.queue.state["folder"])
-            selected = QFileDialog.getExistingDirectory(self, "Выберите папку для сортировки",
+            selected = QFileDialog.getExistingDirectory(self, self.localized("Выберите папку для сортировки"),
                                                         str(start if start.is_dir() else start.parent))
             if not selected:
                 return
-            plan = SortPlan(selected, split)
+            plan = SortPlan(selected, split, self.localized)
         elif not plan:
             return
         elif action == "sort_scan":
-            plan = SortPlan(plan.root, split)
+            plan = SortPlan(plan.root, split, self.localized)
         elif action == "sort_open":
             if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(plan.root))):
                 self.send("sortNotice", "Не удалось открыть выбранную папку.")
@@ -197,10 +207,10 @@ class DropDock(QWebEngineView):
     def choose(self, field):
         if field == "folder":
             folder = Path(self.queue.state["folder"])
-            selected = QFileDialog.getExistingDirectory(self, "Куда сохранять файлы",
+            selected = QFileDialog.getExistingDirectory(self, self.localized("Куда сохранять файлы"),
                                                         str(folder if folder.is_dir() else folder.parent))
         else:
-            selected, _ = QFileDialog.getOpenFileName(self, "Выберите cookies.txt в формате Netscape",
+            selected, _ = QFileDialog.getOpenFileName(self, self.localized("Выберите cookies.txt в формате Netscape"),
                                                       "", "Cookies (*.txt)")
         if selected:
             self.queue.state[field] = str(Path(selected))

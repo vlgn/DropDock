@@ -106,12 +106,14 @@ def move_exclusive(source, folder, original):
 
 
 class SortPlan:
-    def __init__(self, root, split):
+    def __init__(self, root, split, translate=str):
         self.root = Path(root).resolve()
         self.split = split
         self.cancel = threading.Event()
         self.moves = []
-        self.groups = ("Фото", *GROUPS) if split else ("Фото", "Видео")
+        groups = ("Фото", *GROUPS) if split else ("Фото", "Видео")
+        self.destinations = {group: translate(group) for group in groups}
+        self.groups = self.destinations.values()
         self.last_update = 0
 
     def _progress(self, callback, index, name):
@@ -148,6 +150,7 @@ class SortPlan:
                     failed += 1
                     continue
                 if group:
+                    group = self.destinations[group]
                     if directory == self.root / group:
                         unchanged += 1
                     else:

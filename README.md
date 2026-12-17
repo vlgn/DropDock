@@ -1,51 +1,61 @@
 # DropDock
 
-Приложение для скачивания файлов, альбомов и профилей по ссылке. Готовые архивы содержат Python, Qt, загрузчик, [FFmpeg и FFprobe](https://pypi.org/project/portable-ffmpeg-full/0.5.0/). Распакуйте архив целиком перед запуском.
+**English** · [Русский](README.ru.md) · [Download for Windows, macOS or Linux](https://github.com/vlgn/DropDock/releases/latest)
 
-[Скачать DropDock для Windows, macOS и Linux](https://github.com/vlgn/DropDock/releases)
+DropDock is a desktop app for downloading files, albums and profiles from sites supported by Cyberdrop-DL, including RedGIFs, Bunkr and GoFile. You can also organize photos and videos already on your computer, including files from nested folders.
 
-![Окно DropDock с очередью загрузок](https://raw.githubusercontent.com/vlgn/DropDock/main/DropDock.png)
+![DropDock in dark mode showing a download in progress, a queued album and a completed album](https://raw.githubusercontent.com/vlgn/DropDock/main/DropDock.en.png)
 
-- **Windows x64** — откройте `DropDock.exe` внутри папки DropDock.
-- **macOS 14 и новее** — выберите архив Apple для процессоров M-серии или Intel для предыдущих Mac. Перенесите `DropDock.app` в «Программы».
-- **Linux x64** — откройте исполняемый файл `DropDock` в распакованной папке. Нужна графическая среда с системными библиотеками для Qt, включая XCB и glibc от 2.34. В локально установленной версии откройте DropDock в меню приложений.
+## Install
 
-Сборки Windows и macOS без подписи издателя. Системная защита может предупредить о неизвестном разработчике или не разрешить запуск. Проверка интерфейса выполнена на Ubuntu. Для Windows проверены запуск встроенного Python и загрузка файла через Wine. Запуск окна на Windows и macOS пока не подтверждён.
+Download the archive for your platform and extract it in full. Each build includes Python, Qt, Cyberdrop-DL, [FFmpeg and FFprobe](https://pypi.org/project/portable-ffmpeg-full/0.5.0/).
 
-## Как пользоваться
+- **Windows x64** — open `DropDock.exe` inside the extracted folder.
+- **macOS 14 or later** — choose Apple for M-series Macs or Intel for Intel Macs. Move `DropDock.app` to Applications.
+- **Linux x64** — run `DropDock` in the extracted folder. The app needs a desktop environment, Qt system libraries including XCB, and glibc 2.34 or later.
 
-По умолчанию включена тёмная тема. Кнопка с солнцем или луной в верхней панели меняет тему. Выбор сохраняется после закрытия окна.
+When updating, wait for active downloads to finish, quit DropDock and extract the new version into a separate folder. Portable builds store preferences and the queue in your user profile.
 
-Вставьте одну или несколько ссылок через Ctrl+V или ⌘V на Mac. Подойдут и ссылки, перетащенные из браузера. Выберите папку, при необходимости оставьте только видео, фото или аудио и нажмите **Скачать**. Enter запускает загрузку, Shift+Enter добавляет строку.
+Windows and macOS builds are unsigned. Your system may warn about the publisher or block the app. The interface and downloads were tested on Ubuntu. The Windows downloader and file sorting were tested under Wine. Native Windows and macOS launches are unverified.
 
-- Нажмите на строку **RedGIFs, Bunkr, GoFile и другие сайты**, чтобы найти нужный адрес.
-- Для RedGIFs подойдут ссылки с путями `/watch/…`, `/ifr/…`, `/i/…` и `/users/…`. Ссылка на профиль запускает загрузку всех доступных публикаций выбранного типа. Движок выбирает HD при наличии.
-- Папка по умолчанию — **DropDock** внутри системной папки загрузок. Значок папки у готовой записи открывает место сохранения. Изменение папки действует на новые задания.
-- Нажмите на название со стрелкой ↗, чтобы открыть исходную страницу в браузере.
-- DropDock использует название альбома или профиля, когда сайт передаёт его загрузчику. Для ссылок на альбомы в очереди приложение может заранее запросить заголовок страницы без cookies. Если названия нет, останется идентификатор из ссылки или имя файла.
-- Над полосой прогресса видны текущий этап и имя файла. В строке объёма отображаются скачанные байты и общий размер, если сайт его сообщает. Для альбомов Bunkr учитывается выбранный тип файлов. До получения всех размеров процент считается по числу обработанных файлов.
-- Кнопка **Пауза** приостанавливает текущее задание и очередь за ним. **Продолжить** возобновляет загрузку в том же окне. При долгой паузе сайт может закрыть соединение.
-- Остановка прерывает задание. Повтор запускает его снова и может начать файл с начала. Недокачанные файлы с расширением `.part` могут остаться на диске. При выходе активные задания останавливаются. Возобновить их можно кнопкой повтора.
-- Очистка истории оставляет файлы на диске. Очередь, полные ссылки и настройки хранятся в локальном файле `queue.json` в папке данных DropDock. В Linux это обычно `~/.local/state/dropdock`, в Windows — `%LOCALAPPDATA%\DropDock`, на Mac — `~/Library/Application Support/DropDock`. Удаляйте из списка ссылки с личными параметрами, когда они больше не нужны.
-- Для сайтов с авторизацией можно выбрать собственный файл cookies в формате Netscape. Он применяется к последующим загрузкам. Указывайте только данные нужных сайтов. Приложение не извлекает cookies из браузера. Вход по API-ключам и сервис Real-Debrid в интерфейсе не подключены.
+## Get started
 
-## Сортировка файлов
+Open the gear icon to switch between **English** and **Русский**. On a fresh install, DropDock uses Russian on Russian-language systems and English elsewhere. Existing profiles keep Russian until you change it. The language and light or dark theme are saved automatically.
 
-Нажмите **Сортировка** в верхней панели и выберите папку на компьютере. DropDock проверит её и все подпапки, включая вложенные альбомы. В окне появится количество файлов для каждой группы. Можно закрыть окно без изменений.
+Paste one or more links with Ctrl+V or ⌘V, or drag them in from your browser. Choose a destination and file type, then select **Download**. Enter starts the download and Shift+Enter adds a line.
 
-Кнопка **Переместить** собирает изображения в папку **Фото**, а ролики в **Видео** внутри выбранной папки. Прежняя структура альбомов не сохраняется. При совпадении имён DropDock добавляет номер, например `лес (1).jpg`. Другие файлы, незаконченные загрузки `.part`, символические ссылки и опустевшие папки остаются на месте.
+- Click **RedGIFs, Bunkr, GoFile and more** to search supported sites by name or address. RedGIFs accepts individual videos, photos and profiles. Profile links download all accessible posts of the selected type, in HD when available.
+- The default destination is **DropDock** in your Downloads folder. Changes apply to new jobs. The folder icon on a download opens its destination.
+- Select an album or profile name to open the original link. DropDock may request a queued album title without cookies. When a title is unavailable, the file name or link identifier is shown.
+- The queue shows the current step, file, speed and total size when available. Bunkr album totals reflect the file type filter. Until all sizes are known, the percentage is based on the number of files processed.
+- **Pause** holds the current job and the queue behind it. **Resume** continues in the same session. A long pause may cause the server to close the connection.
+- **Stop** interrupts a job. **Quit** stops active jobs and saves the queue. **Retry** may start a file over. Incomplete `.part` files can remain on disk.
 
-Если включить **Разделить видео по длительности**, в **Видео** появятся подпапки для роликов до 15 секунд включительно, свыше 15 до 45 секунд включительно и дольше 45 секунд. Нечитаемые ролики попадут в **Длительность неизвестна**. Типы файлов определяются по расширениям, длительность проверяет FFprobe на компьютере.
+**Repeat downloads.** DropDock can skip a file if its expected path and size match. It may still contact the site. Moving or renaming files, including sorting them in DropDock, can cause a repeat download. Each job uses a separate downloader history.
 
-При повторной сортировке файлы на своих местах пропускаются. Если отключить деление по длительности и подтвердить перемещение, ролики снова соберутся в одной папке **Видео**. Кнопка **Остановить** прерывает работу после текущего файла. Уже перемещённые файлы остаются в новых папках.
+## Sort local files
 
-## Основа и ограничения
+Choose **Sort files** in the top bar and select a folder. DropDock scans that folder and its subfolders. Check the counts for each destination before you select **Move files**. Closing the preview leaves everything in place.
 
-Используется [Cyberdrop-DL](https://github.com/Cyberdrop-DL/cyberdrop-dl) 10.18.0, пакет [cyberdrop-dl-patched](https://pypi.org/project/cyberdrop-dl-patched/10.18.0/). Файл `legacy.py` добавляет совместимость с форматами ссылок [исходного проекта](https://github.com/Jules-WinnfieldX/CyberDropDownloader) для ImageBan, Img.Kiwi, XBunkr, Coomer и Kemono. Эти обработчики проверены на локальных примерах страниц. Список сайтов показывает, какие адреса умеет разбирать приложение. Устаревшие домены, ограничения доступа и изменения самих сайтов могут помешать загрузке. Используйте ссылки на материалы, которые вам разрешено скачивать.
+Files are moved into **Photos** and **Videos** in the selected folder. This flattens the original album structure. Matching names get a number, such as `lake (1).jpg`. Other files, unfinished `.part` downloads, symbolic links and empty folders stay in place.
 
-## Установка и проверка для разработчика
+**Group videos by duration** creates subfolders for videos up to and including 15 seconds, over 15 through 45 seconds, and over 45 seconds. Videos with unreadable durations go into **Unknown duration**. File extensions identify media types. FFprobe reads durations locally.
 
-Для установки из исходников на Ubuntu 26.04 нужны Python 3.14, uv, FFmpeg с FFprobe и desktop-file-utils. Скрипт `./install.sh` размещает приложение в `~/.local/share/dropdock` и добавляет ярлык в пользовательское меню. Для тестирования окна под Linux нужен Xvfb.
+Folder names follow the selected language. Changing the language alone leaves your files untouched. Check the preview before sorting again. Files already in the right place are skipped. Turning off duration grouping and confirming the move brings videos back together. **Stop** finishes the current file and leaves previously moved files in place.
+
+## Site access and privacy
+
+For sites that require an account, choose your own Netscape-format cookies file under **Settings**. DropDock applies it to future jobs. Only include cookies for the sites you need. DropDock does not extract cookies from browsers. The interface has no API key or Real-Debrid settings.
+
+Full links, settings and the cookies file path are stored in `queue.json` in your user profile. The usual directories are `~/.local/state/dropdock` on Linux, `%LOCALAPPDATA%\DropDock` on Windows and `~/Library/Application Support/DropDock` on macOS. Remove sensitive links when you no longer need them. **Clear** removes history entries and leaves downloaded files on disk.
+
+## Engine and compatibility
+
+DropDock uses [Cyberdrop-DL](https://github.com/Cyberdrop-DL/cyberdrop-dl) 10.18.0 via [cyberdrop-dl-patched](https://pypi.org/project/cyberdrop-dl-patched/10.18.0/). The `legacy.py` module supports [older link formats](https://github.com/Jules-WinnfieldX/CyberDropDownloader) for ImageBan, Img.Kiwi, XBunkr, Coomer and Kemono. Those handlers were tested with local page samples. Site changes, retired domains and access restrictions can affect downloads. Only download material you have permission to save.
+
+## Build and test
+
+On Ubuntu 26.04, install Python 3.14, uv, FFmpeg with FFprobe, desktop-file-utils and Xvfb. Run `./install.sh` to install DropDock under `~/.local/share/dropdock` and add it to the application menu.
 
 ```sh
 uv venv --allow-existing --python /usr/bin/python3 .venv
@@ -54,6 +64,6 @@ uv pip sync --python .venv/bin/python requirements.txt
 xvfb-run -a env QT_QPA_PLATFORM=xcb .venv/bin/python tests/window.py -v
 ```
 
-Команда `.venv/bin/python packaging/build.py` под Linux собирает четыре архива в `dist/`. Нужны tar, zip и доступ к сети для скачивания пакетов. Можно собрать один вариант, передав имя `Windows-x64`, `macOS-Apple`, `macOS-Intel` или `Linux-x64`. Движок используется как зависимость, версии закреплены в requirements.txt.
+On Linux, `.venv/bin/python packaging/build.py` builds four archives in `dist/`. It requires tar, zip and network access. To build just one, pass `Windows-x64`, `macOS-Apple`, `macOS-Intel` or `Linux-x64`. Dependencies are pinned in `requirements.txt`.
 
-Лицензия DropDock — GPL-3.0. Текст находится в файле [LICENSE](LICENSE). Условия распространения сторонних компонентов прилагаются к пакетам в runtime и к утилитам в app/media.
+DropDock is licensed under [GPL-3.0](LICENSE). Third-party licenses are included with the packages in `runtime` and the tools in `app/media`.

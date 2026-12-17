@@ -8,7 +8,7 @@ umask 077
 mkdir -p "$dest/ui" "$data/applications"
 uv venv --allow-existing --python /usr/bin/python3 "$dest/.venv"
 uv pip sync --python "$dest/.venv/bin/python" requirements.txt
-install -m 644 downloads.py engine.py legacy.py sorter.py LICENSE README.md requirements.txt "$dest/"
+install -m 644 downloads.py engine.py legacy.py sorter.py LICENSE README.md README.ru.md requirements.txt "$dest/"
 install -m 755 dropdock.py "$dest/"
 install -m 644 ui/* "$dest/ui/"
 "$dest/.venv/bin/python" "$dest/engine.py" --sites >/dev/null
@@ -16,7 +16,8 @@ cat > "$entry" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=DropDock
-Comment=Загрузка файлов, альбомов и профилей по ссылке
+Comment=Download files and albums and sort local photos and videos
+Comment[ru]=Загрузка файлов и альбомов, сортировка фото и видео
 Exec="$dest/.venv/bin/python" -E -s -B "$dest/dropdock.py"
 Icon=$dest/ui/logo.svg
 Terminal=false

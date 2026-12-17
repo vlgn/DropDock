@@ -52,9 +52,42 @@ const ui = (tag, cls, text="") => {
 };
 
 let timer, state, sites = {}, filter = "all";
+let english = {};
+const isEnglish = () => document.documentElement.lang === "en";
+function t(text) {
+  if (!isEnglish() || !text) return text;
+  if (Object.hasOwn(english, text)) return english[text];
+  return text.replace(/^Проверьте ссылку № (\d+)\. Нужен адрес сайта или файла\.$/, "Check link $1. Enter a site or file address.")
+             .replace(/^Сайт вернул ошибку (\d+)\.$/, "The site returned error $1.");
+}
+
+// Capture only the original interface strings, before adding any user content.
+const staticText = [];
+for (const el of $$("body *")) {
+  for (const node of [...el.childNodes, ...el.attributes]) {
+    if (node.nodeType !== Node.TEXT_NODE && !["title","placeholder","aria-label"].includes(node.name)) continue;
+    const original = node.nodeValue.trim();
+    if (/[а-яё]/i.test(original) && !el.dataset.language) staticText.push([node, original]);
+  }
+}
+for (const button of $$("[data-language]")) {
+  button.onclick = () => send("language", {language:button.dataset.language});
+}
+function setLanguage(language) {
+  document.documentElement.lang = language;
+  for (const [node, original] of staticText) node.nodeValue = t(original);
+  for (const button of $$("[data-language]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.language === language));
+  }
+  $("#kind").textContent = selectedKind().textContent;
+  $("#toast").hidden = true;
+  prepare();
+  searchSites();
+}
+
 function error(message) {
   clearTimeout(timer);
-  $("#toast").textContent = message;
+  $("#toast").textContent = t(message);
   $("#toast").hidden = false;
   timer = setTimeout(() => $("#toast").hidden = true, 4300);
 }
@@ -63,7 +96,7 @@ function prepare() {
   input.classList.toggle("multi", input.value.includes("\n"));
   $("#reset").hidden = !input.value;
   $("#paste").hidden = Boolean(input.value);
-  $("form span").textContent = count > 1 ? "Скачать (" + count + ")" : "Скачать";
+  $("form span").textContent = t("Скачать") + (count > 1 ? " (" + count + ")" : "");
 }
 function paste(text) {
   if (!text.trim()) return error("В буфере обмена нет текста.");
@@ -166,7 +199,7 @@ function searchSites() {
     matches.push(row);
   }
   $("#matches").replaceChildren(...(matches.length ? matches : [ui("p","",
-    Object.keys(sites).length ? "Совпадений нет. Прямые ссылки на медиафайлы тоже поддерживаются." : "Загружаем список…")]));
+    Object.keys(sites).length ? t("Совпадений нет. Прямые ссылки на медиафайлы тоже поддерживаются.") : t("Загружаем список…"))]));
 }
 $("input").oninput = searchSites;
 searchSites();
@@ -181,7 +214,7 @@ const phases = {
 const modes = {all:"Все файлы",videos:"Видео",images:"Фото",audio:"Аудио"};
 function bytes(n) {
   const i = Math.max(0, Math.min(4, Math.floor(Math.log(n || 1) / Math.log(1024))));
-  return (n/1024**i).toLocaleString("ru-RU", {maximumFractionDigits:1}) + " " + ["Б","КБ","МБ","ГБ","ТБ"][i];
+  return (n/1024**i).toLocaleString(isEnglish() ? "en-US" : "ru-RU", {maximumFractionDigits:1}) + " " + (isEnglish() ? ["B","KB","MB","GB","TB"] : ["Б","КБ","МБ","ГБ","ТБ"])[i];
 }
 function row(job) {
   const url = new URL(job.url);
@@ -204,25 +237,25 @@ function row(job) {
   const info = ui("div","info");
   const name = ui("button","source");
   name.append(ui("span","name",title), icon("external"));
-  name.title = "Открыть в браузере\n" + (job.source || job.url);
-  name.setAttribute("aria-label", "Открыть в браузере " + title);
+  name.title = t("Открыть в браузере") + "\n" + (job.source || job.url);
+  name.setAttribute("aria-label", t("Открыть в браузере") + " " + title);
   name.onclick = () => send("source", {id:job.id});
   const meta = ui("div","meta");
   const detail = text => meta.append(ui("span","",text));
   detail(domain);
   const running = job.status === "running", paused = job.status === "paused";
   const live = running || paused, active = category[job.status] === "active";
-  if (live && job.total > 1) detail(job.count + " из " + job.total);
-  else if (job.count > 1) detail("Файлов " + job.count);
-  else if (!live && !job.size) detail(modes[job.kind]);
-  if (live && job.total_bytes) detail(bytes(job.size || 0) + " из " + bytes(job.total_bytes));
+  if (live && job.total > 1) detail(job.count + t(" из ") + job.total);
+  else if (job.count > 1) detail(isEnglish() ? job.count + " files" : "Файлов " + job.count);
+  else if (!live && !job.size) detail(t(modes[job.kind]));
+  if (live && job.total_bytes) detail(bytes(job.size || 0) + t(" из ") + bytes(job.total_bytes));
   else if (job.size) detail(bytes(job.size));
-  if (live && job.phase && !job.total_bytes) detail("Общий размер уточняется");
-  if (running && job.speed) detail(bytes(job.speed) + "/с");
-  if (live && job.failed) detail("Ошибок " + job.failed);
+  if (live && job.phase && !job.total_bytes) detail(t("Общий размер уточняется"));
+  if (running && job.speed) detail(bytes(job.speed) + t("/с"));
+  if (live && job.failed) detail(isEnglish() ? job.failed + (job.failed === 1 ? " error" : " errors") : "Ошибок " + job.failed);
   info.append(name,meta);
   if (live) {
-    const text = paused ? "На паузе" : phases[job.phase] || "Запускаю загрузку";
+    const text = paused ? t("На паузе") : t(phases[job.phase] || "Запускаю загрузку");
     const activity = ui("div","activity");
     activity.append(ui("strong","",text));
     if (job.current) {
@@ -230,8 +263,8 @@ function row(job) {
       current.title = job.current;
       activity.append(current);
     }
-    if (running && job.parallel > 1) activity.append(ui("span","", "+ ещё " + (job.parallel-1)));
-    if (running && job.idle) activity.append(ui("span","",job.idle + " с без данных"));
+    if (running && job.parallel > 1) activity.append(ui("span","", isEnglish() ? "+" + (job.parallel-1) + " more" : "+ ещё " + (job.parallel-1)));
+    if (running && job.idle) activity.append(ui("span","",job.idle + t(" с без данных")));
     const busy = running && !job.total_bytes && !job.percent;
     const bar = ui("progress",busy ? "busy" : "");
     bar.max = 100;
@@ -240,38 +273,41 @@ function row(job) {
     if (busy) bar.setAttribute("aria-valuetext", text);
     info.append(activity,bar);
   }
-  if (job.message) info.append(ui("div","note",job.message));
+  if (job.message) info.append(ui("div","note",t(job.message)));
   const status = ui("div","pill");
   if (["done","error"].includes(category[job.status])) status.append(icon(category[job.status]));
-  if (!live) status.append(labels[job.status]);
+  if (!live) status.append(t(labels[job.status]));
   else if (job.total_bytes || job.total > 1 || job.percent) status.append((job.percent || 0) + "%");
   const controls = ui("div","controls");
   function control(symbol, action, label) {
     const btn = ui("button","icon");
+    btn.dataset.action = action;
     btn.title = label;
     btn.setAttribute("aria-label",label);
     btn.append(icon(symbol));
     btn.onclick = () => send(action, {id: job.id});
     controls.append(btn);
   }
-  if (job.directory || live) control("folder","open","Открыть папку загрузки");
-  if (running) control("pause","pause","Пауза");
-  if (paused) control("resume","resume","Продолжить");
-  if (active) control("stop","stop","Остановить");
+  if (job.directory || live) control("folder","open",t("Открыть папку загрузки"));
+  if (running) control("pause","pause",t("Пауза"));
+  if (paused) control("resume","resume",t("Продолжить"));
+  if (active) control("stop","stop",t("Остановить"));
   else {
-    if (category[job.status] !== "done") control("retry","retry","Повторить");
-    control("x","remove","Убрать из списка");
+    if (category[job.status] !== "done") control("retry","retry",t("Повторить"));
+    control("x","remove",t("Убрать из списка"));
   }
   el.append(type,info,status,controls);
   return el;
 }
 
 function render(next) {
-  if (next.theme !== state?.theme) {
+  const changedLanguage = next.language !== state?.language;
+  if (changedLanguage) setLanguage(next.language);
+  if (changedLanguage || next.theme !== state?.theme) {
     const dark = next.theme === "dark";
     document.documentElement.dataset.theme = next.theme;
     const toggle = $("#theme");
-    toggle.title = dark ? "Светлая тема" : "Тёмная тема";
+    toggle.title = dark ? t("Светлая тема") : t("Тёмная тема");
     toggle.setAttribute("aria-label", toggle.title);
     toggle.replaceChildren(icon(dark ? "sun" : "moon"));
   }
@@ -279,8 +315,8 @@ function render(next) {
   const jobs = state.jobs;
   const folder = state.folder.replace(/^\/home\/[^/]+\//, "~/");
   $("#folder span").textContent = $("#changeFolder span").textContent = folder;
-  $("#folder").title = "Изменить папку\n" + state.folder;
-  $("#cookies span").textContent = state.cookies || "Выбрать файл cookies.txt";
+  $("#folder").title = t("Изменить папку") + "\n" + state.folder;
+  $("#cookies span").textContent = state.cookies || t("Выбрать файл cookies.txt");
   $("#forget").hidden = !state.cookies;
   $("#clear").hidden = !jobs.some(j => category[j.status] !== "active");
   const show = (job, f) => f === "all" || category[job.status] === f;
@@ -297,7 +333,7 @@ function render(next) {
   for (const [index,job] of ordered.entries()) {
     const old = list.children[index];
     const signature = JSON.stringify(job);
-    if (old?.signature === signature) continue;
+    if (!changedLanguage && old?.signature === signature) continue;
     const item = row(job);
     item.signature = signature;
     if (old) old.replaceWith(item);
@@ -305,7 +341,7 @@ function render(next) {
   }
   while (list.children.length > ordered.length) list.lastChild.remove();
   $("#empty").hidden = Boolean(visible.length);
-  $("#empty h2").textContent = {all:"Очередь пуста",active:"Нет активных загрузок",done:"Нет готовых загрузок",error:"Ошибок нет"}[filter];
+  $("#empty h2").textContent = {all:t("Очередь пуста"),active:t("Нет активных загрузок"),done:t("Нет готовых загрузок"),error:t("Ошибок нет")}[filter];
   $("#empty p").hidden = filter !== "all";
 }
 const sorter = $("#sorter"), duration = $("#sortDuration"), sortFolder = $("#sortFolder");
@@ -328,7 +364,7 @@ duration.onclick = () => {
 cancel.onclick = () => {
   if (!sortFolder.disabled) return sorter.close();
   cancel.disabled = true;
-  cancel.textContent = "Останавливаю…";
+  cancel.textContent = t("Останавливаю…");
   send("sort_stop");
 };
 apply.onclick = () => {
@@ -337,13 +373,13 @@ apply.onclick = () => {
   send(stage === "preview" ? "sort_move" : stage === "cancelled" ? "sort_scan" : "sort_open", {split:splitVideos()});
 };
 function sortNotice(message) {
-  $("#sortWarning").textContent = message;
+  $("#sortWarning").textContent = t(message);
   $("#sortWarning").hidden = !message;
 }
 function sortProgress({index, name}) {
   const moving = sorter.dataset.stage === "move";
   if (moving) sortBar.value = index;
-  $("#sortCurrent").textContent = (moving ? index + " из " + sortBar.max : "Просмотрено файлов — " + index) + " · " + name;
+  $("#sortCurrent").textContent = (moving ? index + t(" из ") + sortBar.max : t("Просмотрено файлов — ") + index) + " · " + name;
 }
 function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, error}) {
   sorter.dataset.stage = stage;
@@ -352,14 +388,14 @@ function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, 
   const count = Object.values(counts).reduce((a,b) => a+b, 0);
   if (folder !== undefined) {
     sortFolder.title = folder;
-    $("#sortFolder span").textContent = folder || "Выбрать папку";
+    $("#sortFolder span").textContent = folder || t("Выбрать папку");
   }
   sortFolder.disabled = duration.disabled = $("#sorter .close").disabled = busy;
   cancel.disabled = false;
-  cancel.textContent = busy ? "Остановить" : finished ? "Готово" : "Отмена";
+  cancel.textContent = busy ? t("Остановить") : finished ? t("Готово") : t("Отмена");
   apply.hidden = busy;
   apply.disabled = stage === "idle" || (stage === "preview" && !count);
-  apply.textContent = finished ? "Открыть папку" : stage === "cancelled" ? "Проверить снова" : "Переместить";
+  apply.textContent = finished ? t("Открыть папку") : stage === "cancelled" ? t("Проверить снова") : t("Переместить");
   $("#sortActivity").hidden = !busy;
   if (busy) {
     $("#sortCurrent").textContent = "";
@@ -368,10 +404,10 @@ function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, 
     sortBar.value = total ? 0 : 25;
   }
   const status = {
-    idle:"", scan:"Ищу фото и видео…", move:"Перемещаю файлы…",
-    preview:count ? "К перемещению — " + count : unchanged ? "Все найденные файлы уже на месте" : "Нет файлов для перемещения",
-    done:"Перемещено файлов — " + count, stopped:"Остановлено · Перемещено файлов — " + count,
-    cancelled:"Просмотр прерван"
+    idle:"", scan:t("Ищу фото и видео…"), move:t("Перемещаю файлы…"),
+    preview:count ? t("К перемещению — ") + count : unchanged ? t("Все найденные файлы уже на месте") : t("Нет файлов для перемещения"),
+    done:t("Перемещено файлов — ") + count, stopped:t("Остановлено · Перемещено файлов — ") + count,
+    cancelled:t("Просмотр прерван")
   };
   $("#sortStatus").textContent = status[stage];
   const groups = $("#sortGroups");
@@ -379,7 +415,7 @@ function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, 
   if (stage === "preview" || finished) {
     for (const [path, number] of Object.entries(counts)) {
       if (!number) continue;
-      const type = path === "Фото" ? "images" : "videos";
+      const type = path === t("Фото") ? "images" : "videos";
       const badge = ui("span", "type " + type);
       badge.append(icon(type));
       const row = ui("div", "group");
@@ -387,22 +423,23 @@ function sortView({stage, folder, total, counts={}, unchanged, failed, renamed, 
       groups.append(row);
     }
   }
-  let note = "Сначала покажем, сколько файлов попадёт в каждую папку.";
+  let note = t("Сначала покажем, сколько файлов попадёт в каждую папку.");
   if (stage === "preview") {
-    note = count ? "Если имена совпадут, добавим номер и сохраним оба файла." : "";
-    if (unchanged) note += " Уже на месте — " + unchanged + ".";
+    note = count ? t("Если имена совпадут, добавим номер и сохраним оба файла.") : "";
+    if (unchanged) note += t(" Уже на месте — ") + unchanged + ".";
   }
-  if (busy) note = stage === "move" ? "После остановки уже перемещённые файлы останутся в новых папках." : "Файлы пока остаются на месте.";
-  if (finished) note = renamed ? "Переименовано из-за совпадения имён — " + renamed + "." : "";
-  if (stage === "cancelled") note = "Файлы остались на месте.";
+  if (busy) note = stage === "move" ? t("После остановки уже перемещённые файлы останутся в новых папках.") : t("Файлы пока остаются на месте.");
+  if (finished) note = renamed ? t("Переименовано из-за совпадения имён — ") + renamed + "." : "";
+  if (stage === "cancelled") note = t("Файлы остались на месте.");
   $("#sortNote").textContent = note;
   if (failed && stage !== "cancelled") {
-    error = finished ? "Не удалось переместить — " + failed + ". Файлы могли измениться или стать недоступными."
-                     : "Пропущено файлов или папок — " + failed + ". Проверьте доступ.";
+    error = finished ? t("Не удалось переместить — ") + failed + t(". Файлы могли измениться или стать недоступными.")
+                     : t("Пропущено файлов или папок — ") + failed + t(". Проверьте доступ.");
   }
   sortNotice(error);
 }
 window.dock = {
+  translations(data) { english = data },
   render, error, paste, sortView, sortProgress, sortNotice,
   confirmExit() { if (!$("#exitConfirm").open) $("#exitConfirm").showModal() },
   settings() { if (!$("dialog[open]")) $("#settings").showModal() },
